@@ -16,7 +16,7 @@ export function createRequests(context: Context): RequestsApi {
   const answerSecret = (
     chatId: string,
     requestId: string,
-    answer: { readonly type: "save"; readonly secret: string } | { readonly type: "save"; readonly values: Readonly<Record<string, string>> } | { readonly type: "decline" },
+    answer: { readonly type: "save"; readonly secret: string } | { readonly type: "save"; readonly values: Readonly<Record<string, string>> } | { readonly type: "reference"; readonly reference: never } | { readonly type: "decline" },
   ) => answered(chatId, requestId, () => connection.call(WS_METHODS.secretsAnswerRequest, { threadId: id<never>(chatId), turnItemId: id<never>(requestId), answer }));
 
   const answerLink = (chatId: string, requestId: string, answer: { readonly type: "use-existing"; readonly environmentId: never } | { readonly type: "decline" }) =>
@@ -34,6 +34,13 @@ export function createRequests(context: Context): RequestsApi {
 
     async storeSecret(chatId, value) {
       const { file } = await withoutValue(() => connection.call(WS_METHODS.secretsStorePasted, { threadId: id<never>(chatId), value }));
+      return { file };
+    },
+
+    saveReference: (chatId, requestId, reference) => answerSecret(chatId, requestId, { type: "reference", reference: reference as never }),
+
+    async storeReference(chatId, reference) {
+      const { file } = await withoutValue(() => connection.call(WS_METHODS.secretsStorePasted, { threadId: id<never>(chatId), reference: reference as never }));
       return { file };
     },
 

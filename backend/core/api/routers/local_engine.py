@@ -41,6 +41,7 @@ from ...local.t3.phone_access import check_phone_access
 from ...local.t3.projects import check_project
 from ...local.t3.pull_reviews import check_pull_review, is_open_path
 from ...local.t3.schedules import check_schedule, scheduled_worktree
+from ...local.t3.secret_sources import check_secret_source
 from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.text_rules import check_text_rules
@@ -196,8 +197,10 @@ _CALLS = {
     "requests": {
         "read",
         "saveSecret",
+        "saveReference",
         "declineSecret",
         "storeSecret",
+        "storeReference",
         "useLinked",
         "declineLink",
         "declineHandoff",
@@ -212,6 +215,7 @@ _CALLS = {
         "list",
         "locate",
         "glance",
+        "checks",
         "get",
         "merge",
         "run",
@@ -246,7 +250,16 @@ _CALLS = {
         "setOffered",
         "setAccount",
         "setHostOn",
+        "saveLogin",
+        "startAppSignIn",
+        "appSignInState",
+        "cancelAppSignIn",
+        "appSignOut",
+        "appAccess",
+        "starred",
+        "star",
     },
+    "secretSources": {"list", "save", "remove", "check"},
     "reviewGuides": {"get", "write", "settings", "changeSettings"},
     "issues": {
         "list",
@@ -799,6 +812,7 @@ def create_local_engine_router() -> APIRouter:
             check_arguments(group, method, body.args)
             check_pull_review(group, method, body.args)
             check_source_control(group, method, body.args)
+            check_secret_source(group, method, body.args)
             check_workflow(group, method, body.args)
             check_visual(group, method, body.args)
             check_schedule(group, method, body.args)

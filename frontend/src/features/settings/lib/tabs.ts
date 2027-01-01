@@ -107,7 +107,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "app.shell.account.docs",
       "legal.source_link",
     ],
-    macRowKeys: ["settings.fonts.interface", "settings.fonts.prompt", "settings.fonts.smoothing", "app_update.title"],
+    macRowKeys: ["settings.fonts.interface", "settings.fonts.prompt", "settings.fonts.smoothing", "app_update.title", "settings.star.label"],
     linkedRowKeys: ["settings.account.username.label"],
     wordKeys: ["settings.account.custom_theme.title"],
     group: "account",
@@ -446,6 +446,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     labelKey: "settings.tab.secrets",
     keywordsKey: "app.shell.search.kw.secrets",
     rowKeys: ["settings.secrets.title"],
+    macRowKeys: ["secret_sources.title"],
     group: "integrations",
   },
   api: {

@@ -1,7 +1,7 @@
 /** The texts that T3 writes: chat titles, branch names, commit messages and pull request texts. Which model, by which rules, and the user's own model APIs. */
 import type { Context } from "./context.ts";
 import { fromModelSelection, toModelSelection } from "./ids.ts";
-import { id, isProviderTextGenerationCapable, nextTextGeneratorId, secretForUrlOrSaved, WS_METHODS, type RpcInput, type RpcSuccess } from "./t3.ts";
+import { id, isSecretReference, isProviderTextGenerationCapable, nextTextGeneratorId, secretForUrlOrSaved, WS_METHODS, type RpcInput, type RpcSuccess } from "./t3.ts";
 import { LocalChatError, type ProjectRules, type TextGenerationApi, type TextGeneratorInfo, type TextGeneratorInput, type TextRules } from "./types.ts";
 import { requireModel, rulesToT3, toRules } from "./writing-rules.ts";
 
@@ -26,8 +26,8 @@ function requireGenerator({ name, kind, url, key }: TextGeneratorInput) {
   if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new LocalChatError("invalid", "The address is an http or https address without a sign-in, a query or a fragment.");
   }
-  if (key !== undefined && (typeof key !== "string" || key.length > MAX_KEY)) throw new LocalChatError("invalid", "The key is a text.");
-  return { ...(label ? { label } : {}), kind, baseUrl: url.trim(), key: key?.trim() ?? "" };
+  if (key !== undefined && !isSecretReference(key) && (typeof key !== "string" || key.length > MAX_KEY)) throw new LocalChatError("invalid", "The key is a text.");
+  return { ...(label ? { label } : {}), kind, baseUrl: url.trim(), key: isSecretReference(key) ? key : (key?.trim() ?? "") };
 }
 
 export function createTextGeneration({ connection }: Context): TextGenerationApi {

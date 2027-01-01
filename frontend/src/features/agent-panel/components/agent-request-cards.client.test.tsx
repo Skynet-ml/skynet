@@ -77,7 +77,9 @@ Object.assign(dom.window, { __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...
 type Answer = (...args: never[]) => unknown;
 const engine = new Map<string, Answer>();
 let calls: Array<[string, ...unknown[]]> = [];
+let ready = false;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  if (ready && String(input).endsWith("/local/engine/status")) return Response.json({ state: "ready", message: null });
   const method = /\/local\/engine\/v1\/(\w+\/\w+)$/.exec(String(input))?.[1]?.replace("/", ".");
   const answer = method && engine.get(method);
   if (!answer) throw new TypeError("offline");
@@ -98,6 +100,7 @@ const { AppRouterContext } = await import("next/dist/shared/lib/app-router-conte
 const { LocaleProvider } = await import("@/shared/providers");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { CliTurnParts } = await import("./CliTurnParts");
+const { msg } = await import("@/shared/lib/messages");
 const { AddSecretDialog } = await import("./AddSecretDialog");
 
 after(() => dom.window.close());
@@ -111,6 +114,7 @@ afterEach(async () => {
   calls = [];
   pushed.length = 0;
   env.localMode = true;
+  ready = false;
   document.body.replaceChildren();
 });
 
@@ -314,4 +318,48 @@ void test("the /secret window takes NAME=value, refuses a taken name, and forget
   assert.deepEqual(added, [{ name: "OTHER", value: "hush", text: "hush" }]);
   assert.equal(open, false);
   assert.equal(value?.value, "");
+});
+
+const SOURCES = { sources: [{ id: "s1", name: "Work", account: "team.test", uses: [] }] };
+const radio = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>("[role=radio]")].find((each) => each.textContent?.trim() === label);
+async function pickSource(reference: string) {
+  const option = radio(msg("secret_sources.from_source"));
+  assert.ok(option, "the source can be chosen");
+  await React.act(async () => option.click());
+  await type(document.querySelector<HTMLInputElement>(`[aria-label="${msg("secret_sources.reference")}"]`), reference);
+}
+
+void test("a secret card can name a place in a secret source, and says when it cannot be read", async () => {
+  ready = true;
+  const request = ask({ label: "Key" });
+  engine.set("secretSources.list", () => SOURCES);
+  engine.set("requests.read", () => request);
+  engine.set("requests.saveReference", refuse("reference_unreadable"));
+  await show(request);
+  await pickSource("op://vault/item");
+  await press("Save");
+  assert.match(text(), new RegExp(msg("secret_sources.unreadable")));
+  assert.doesNotMatch(text(), /raw engine text/);
+  engine.set("requests.saveReference", () => ({ ...request, status: "saved", answerable: false }));
+  await press("Save");
+  assert.deepEqual(calls.at(-1), ["requests.saveReference", "c1", request.id, { provider: "s1", reference: "op://vault/item" }]);
+  assert.match(text(), /Secret saved: Key/);
+});
+
+void test("/secret adds a place only where the chat can read one, and stays open after a failure", async () => {
+  ready = true;
+  engine.set("secretSources.list", () => SOURCES);
+  const props = { open: true, onOpenChange: () => {}, takenNames: [], onAdd: () => assert.fail("no value was typed") };
+  await mount(<AddSecretDialog {...props} />);
+  assert.equal(radio(msg("secret_sources.from_source")), undefined);
+  await React.act(async () => unmounts.splice(0).forEach((unmount) => unmount()));
+  const added: unknown[] = [];
+  await mount(<AddSecretDialog {...props} onAddReference={async (...args) => added.push(args) > 1} />);
+  await pickSource("op://vault/item");
+  await type(inputs().find((each) => each.id.endsWith("-name")), "API_KEY");
+  await press(msg("agent.composer.add"));
+  assert.match(text(), new RegExp(msg("secret_sources.unreadable")));
+  await press(msg("agent.composer.add"));
+  assert.deepEqual(added, Array(2).fill(["API_KEY", { provider: "s1", reference: "op://vault/item" }]));
 });

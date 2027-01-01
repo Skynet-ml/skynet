@@ -4,6 +4,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .client import T3EngineError
+from .secret_sources import is_secret_reference
 
 _LONGEST_ID = 200
 _LONGEST_NAME = 64
@@ -77,7 +78,7 @@ def _is_generator(value: dict[str, Any]) -> bool:
         and _is_text(value.get("kind"), _LONGEST_NAME)
         and value["kind"] in _KINDS
         and _is_address(value.get("url"))
-        and _is_text(value.get("key", ""), _LONGEST_KEY)
+        and (_is_text(value.get("key", ""), _LONGEST_KEY) or is_secret_reference(value["key"]))
     )
 
 

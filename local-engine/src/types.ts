@@ -653,7 +653,7 @@ export interface TextGeneratorInput {
   readonly kind: TextGeneratorInfo["kind"];
   readonly url: string;
   /** Without a key the stored one stays, but only for the same address. */
-  readonly key?: string;
+  readonly key?: string | SecretReference;
 }
 
 export interface TextGenerationApi {
@@ -1688,6 +1688,13 @@ export interface PullBreakdown {
   readonly docs: { readonly additions: number; readonly deletions: number };
 }
 
+export interface PullChecks {
+  readonly state: HostedPull["state"];
+  /** One word for all of them. */
+  readonly result: HostedPull["checks"];
+  readonly checks: PullReview["checks"];
+}
+
 export interface PullReviewsApi {
   /** `failures`: projects that T3 could not read. The other pulls are complete. */
   list(): Promise<{ readonly pulls: readonly HostedPull[]; readonly failures: ReadonlyArray<{ readonly where: string; readonly reason: string }> }>;
@@ -1697,6 +1704,8 @@ export interface PullReviewsApi {
   glance(url: string, chatId?: string): Promise<PullGlance>;
   /** `fresh` asks the host again. Without it, T3 can answer from its memory. */
   get(pull: PullAddress, fresh?: boolean): Promise<PullReview>;
+  /** The state and the checks now, much cheaper than `get`. Null: the host cannot give them alone. */
+  checks(pull: PullAddress): Promise<PullChecks | null>;
   /** Calls `onChange` when T3 saw a change on the host. `null` means: any pull request. */
   watch(onChange: (change: { readonly repository: string | null; readonly number: number | null }) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   /** Refuses when `head` is no longer the last commit. */
@@ -1804,7 +1813,41 @@ export interface HostAccounts {
   readonly newRules: readonly AccountRule[];
 }
 
+/** One detail that a person saves to sign in to a service. A stored secret never comes back. */
+export interface HostLoginField {
+  /** A host address when the service keeps one token for each host; else the name of the field. */
+  readonly key: string;
+  readonly secret: boolean;
+  /** Something is saved. */
+  readonly saved: boolean;
+  /** The text of a field that is no secret. */
+  readonly text: string | null;
+  /** The secret stays in a source, and this is its place. */
+  readonly reference: SecretReference | null;
+}
+
+/** How a person signs in to a service inside the app. */
+export interface HostLogin {
+  readonly fields: readonly HostLoginField[];
+  /** Null: the service has fixed fields. Else a new token can be saved for any host. */
+  readonly perHost: {
+    readonly defaultHost: string;
+    /** The environment variable and the program that a saved token replaces. */
+    readonly variable: string;
+    readonly program: string;
+    /** The page that makes a token; `{host}` is the place of the host. */
+    readonly newTokenUrl: string;
+  } | null;
+  /** The sign-in with a code through an app of the service. Null: no app is set on this computer. */
+  readonly app: { readonly host: string; readonly signedIn: boolean } | null;
+}
+
+export type AppSignInFailure = "not-started" | "cancelled" | "denied" | "expired" | "failed";
+export type AppSignInState = { readonly status: "waiting" | "done" } | { readonly status: "failed"; readonly reason: AppSignInFailure };
+
 export interface SourceControlHost extends SourceControlTool {
+  /** Null: only the program of the service can sign in. */
+  readonly login: HostLogin | null;
   readonly signedIn: boolean | null;
   /** One entry for each account that the program of this service knows. */
   readonly accounts: ReadonlyArray<{ readonly host: string; readonly account: string; readonly active: boolean }>;
@@ -1831,6 +1874,21 @@ export interface SourceControlApi {
   /** For the host, or for one owner or repository of it. Null follows the program of the service again, or removes the rule. */
   setAccount(input: { readonly kind: string; readonly host: string; readonly account: string | null; readonly rule?: Pick<AccountRule, "kind" | "name"> }): Promise<void>;
   setHostOn(input: { readonly kind: string; readonly host: string; readonly on: boolean }): Promise<void>;
+  /** `field` is the `key` of a login field. Null removes what is saved. */
+  saveLogin(input: { readonly kind: string; readonly field: string; readonly value: string | SecretReference | null }): Promise<void>;
+  /** Asks the service for a code. The person types it at `url`. */
+  startAppSignIn(input: { readonly kind: string; readonly host: string }): Promise<{ readonly code: string; readonly url: string; readonly expiresAt: number }>;
+  /** The state of the last `startAppSignIn` of this host. It answers at once. */
+  appSignInState(input: { readonly kind: string; readonly host: string }): Promise<AppSignInState>;
+  cancelAppSignIn(input: { readonly kind: string; readonly host: string }): Promise<void>;
+  /** Forgets the sign-in on this computer. The service can still list the app until the person removes it there. */
+  appSignOut(input: { readonly kind: string; readonly host: string }): Promise<void>;
+  /** If the signed-in app can read a repository "owner/name". */
+  appAccess(input: { readonly kind: string; readonly host: string; readonly repository: string }): Promise<"covered" | "not-covered" | "signed-out">;
+  /** If the GitHub account of this computer gave the repository of Skynet a star. False also when the service did not answer. */
+  starred(): Promise<boolean>;
+  /** Only after a click of the person. False: the account cannot give a star. */
+  star(): Promise<boolean>;
 }
 
 export interface IssueState {
@@ -2401,7 +2459,7 @@ export type DeviceSource =
   | { readonly kind: "simlock"; readonly id: string; readonly name: string; readonly address: string; readonly maxDevices: number; readonly maxMinutes: number };
 
 /** Without a token, a saved source keeps its own. A new one needs it. */
-export type DeviceSourceInput = DeviceSource & { readonly token?: string };
+export type DeviceSourceInput = DeviceSource & { readonly token?: string | SecretReference };
 
 export interface DeviceHostsApi {
   list(): Promise<readonly DeviceSource[]>;
@@ -2409,7 +2467,7 @@ export interface DeviceHostsApi {
   save(source: DeviceSourceInput): Promise<void>;
   remove(sourceId: string): Promise<void>;
   /** Tells whose token this is, before the source is saved. */
-  check(input: { readonly kind: "expo" | "simlock"; readonly token: string; readonly address?: string }): Promise<{ readonly signedInAs: string; readonly apps: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
+  check(input: { readonly kind: "expo" | "simlock"; readonly token: string | SecretReference; readonly address?: string }): Promise<{ readonly signedInAs: string; readonly apps: ReadonlyArray<{ readonly id: string; readonly name: string }> }>;
   /** Connects to a computer over SSH, before the source is saved. */
   testComputer(source: DeviceSourceInput): Promise<{ readonly thisComputer: boolean; readonly platforms: ReadonlyArray<"ios" | "android"> }>;
   retry(sourceId: string): Promise<void>;
@@ -3023,11 +3081,51 @@ export interface RequestsApi {
   declineSecret(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** Puts a secret that the user typed in a private file of T3. The message names only the file. */
   storeSecret(chatId: string, value: string): Promise<{ readonly file: string }>;
+  /** T3 reads the secret from the source. Only for a request without fields. */
+  saveReference(chatId: string, requestId: string, reference: SecretReference): Promise<ChatStreamEvents["agent_request"]>;
+  storeReference(chatId: string, reference: SecretReference): Promise<{ readonly file: string }>;
   /** The agent may use this linked computer. For a new one, first `computerLinks.connect` with the code from there. */
   useLinked(chatId: string, requestId: string, environmentId: string): Promise<ChatStreamEvents["agent_request"]>;
   declineLink(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** The yes is `handoff.start` with the id of the request. */
   declineHandoff(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
+}
+
+/** Where a secret is in a source. Not the secret itself. */
+export interface SecretReference {
+  /** The id of a `SecretSource`. */
+  readonly provider: string;
+  /** For example "op://vault/item/field". */
+  readonly reference: string;
+}
+
+/** One setting that reads its secret from a source. */
+export interface SecretUse {
+  readonly area: "cli" | "git" | "usage" | "textModel" | "devices" | "voice";
+  readonly owner: string;
+  readonly field: string;
+}
+
+export interface SecretSource {
+  readonly id: string;
+  readonly name: string;
+  /** The 1Password account. Null: a kind that this engine does not know, so the user can only remove it. */
+  readonly account: string | null;
+  readonly uses: readonly SecretUse[];
+}
+
+export interface SecretSourcesApi {
+  /**
+   * `environmentFile`: the program `op` reads its token from this file when the engine starts, not from a setting.
+   * `signIn`: what the file names. "both" does not work: `op` then uses only the Connect server.
+   */
+  list(): Promise<{ readonly sources: readonly SecretSource[]; readonly environmentFile: string | null; readonly signIn: "service-account" | "connect" | "both" | null }>;
+  /** Without an id it is a new source. `invalid` has the name of the wrong field in `reason`; "taken": another source has this name. */
+  save(source: { readonly id?: string; readonly name: string; readonly account: string }): Promise<void>;
+  /** T3 also empties each setting in `uses`. */
+  remove(sourceId: string): Promise<void>;
+  /** Reads the secret one time and throws it away. `problem` is the text of T3; null: it works. */
+  check(reference: SecretReference): Promise<{ readonly problem: string | null }>;
 }
 
 /** The one switch for the widgets: their settings section, its search row and the agent tools. */
@@ -3333,6 +3431,7 @@ export interface LocalChat {
   readonly handoff: HandoffApi;
   readonly movedChat: MovedChatApi;
   readonly requests: RequestsApi;
+  readonly secretSources: SecretSourcesApi;
   readonly homeWidgets: HomeWidgetsApi;
   readonly browser: BrowserApi;
   readonly storage: StorageApi;

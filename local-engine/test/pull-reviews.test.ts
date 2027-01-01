@@ -89,6 +89,12 @@ test("one pull request has its text, checks, talk, diff and rights", async () =>
   assert.ok(detail.actions.includes("close") && !detail.actions.includes("reopen"), detail.actions.join());
 });
 
+test("the checks alone have the state of the pull request and their result", async () => {
+  const now = await chat.pullReviews.checks(pull);
+  assert.deepEqual([now?.state, now?.result], ["open", "failing"], seen());
+  assert.deepEqual(now?.checks.map((check) => [check.name, check.status]).sort(), [["lint", "success"], ["tests", "failure"]]);
+});
+
 test("a comment has its address and its review, and one commit has its own diff", async () => {
   const { events } = await chat.pullReviews.get(pull);
   const [remark] = events.flatMap((event) => (event.kind === "thread" ? event.comments : []));

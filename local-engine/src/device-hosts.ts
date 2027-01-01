@@ -8,12 +8,14 @@
 import type { Context } from "./context.ts";
 import { deviceKey, LOCAL_HOST } from "./device-hub.ts";
 import { unknownKind } from "./ids.ts";
-import { WS_METHODS, id, type RpcInput } from "./t3.ts";
+import { WS_METHODS, id, isSecretReference, type RpcInput } from "./t3.ts";
 import { LocalChatError, type DeviceHostsApi, type DeviceSource, type DeviceSourceInput } from "./types.ts";
 
 type Patch = RpcInput<typeof WS_METHODS.serverUpdateSettings>["patch"];
 
 const invalid = (field: string) => new LocalChatError("invalid", "The device source is not valid.", { reason: field });
+/** A typed token, or where it is in a secret source. */
+const entered = (token: DeviceSourceInput["token"]) => (isSecretReference(token) ? token : typeof token === "string" ? token.trim() : "");
 const within = (value: unknown, least: number, most: number) => Number.isInteger(value) && (value as number) >= least && (value as number) <= most;
 
 /** T3's rules, with the name of the field that breaks one. */
@@ -89,7 +91,7 @@ export function createDeviceHosts({ connection }: Context): DeviceHostsApi {
           return;
         case "expo": {
           // A saved token arrives without its value. T3 keeps it when the same entry comes back.
-          const accessToken = source.token?.trim() || easDeviceHosts.find((host) => host.id === source.id)?.accessToken;
+          const accessToken = entered(source.token) || easDeviceHosts.find((host) => host.id === source.id)?.accessToken;
           if (!accessToken) throw invalid("token");
           await change({ easDeviceHosts: put(easDeviceHosts, {
             kind: "eas", id: id(source.id), label, accessToken, maxSessionMinutes: source.maxMinutes, idleMinutes: source.idleMinutes,
@@ -100,7 +102,7 @@ export function createDeviceHosts({ connection }: Context): DeviceHostsApi {
         case "simlock": {
           const saved = simlockDeviceHosts.find((host) => host.id === source.id);
           // The saved token belongs to the saved gateway. Another gateway must not get it.
-          const agentToken = source.token?.trim() || (saved?.gatewayUrl === source.address ? saved.agentToken : undefined);
+          const agentToken = entered(source.token) || (saved?.gatewayUrl === source.address ? saved.agentToken : undefined);
           if (!agentToken) throw invalid("token");
           await change({ simlockDeviceHosts: put(simlockDeviceHosts, {
             kind: "simlock", id: id(source.id), label, gatewayUrl: source.address, agentToken, maxLeases: source.maxDevices, maxLeaseMinutes: source.maxMinutes,
@@ -124,7 +126,7 @@ export function createDeviceHosts({ connection }: Context): DeviceHostsApi {
     }),
 
     async check(input) {
-      const token = input.token?.trim();
+      const token = entered(input.token);
       if (!token) throw invalid("token");
       if (input.kind === "expo") {
         const { signedInAs, apps } = await connection.call(WS_METHODS.deviceEasAccount, { accessToken: token });

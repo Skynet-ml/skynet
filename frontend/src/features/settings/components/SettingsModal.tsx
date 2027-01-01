@@ -47,7 +47,12 @@ import {
 } from "@/shared/ui/primitives/select";
 import { Button } from "@/shared/ui/primitives/button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
-import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
+import {
+  ConnectorsTab,
+  SavedSecretsSection,
+  SecretSourcesSection,
+  prefetchSavedSecrets,
+} from "@/features/connectors";
 import { IssueTrackersSection } from "@/features/issues";
 import { CliSettingsTab } from "@/features/local-runtime";
 import { LocalCliUsagePanel } from "@/features/local-usage";
@@ -129,6 +134,7 @@ import { SkillsTab } from "./SkillsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
 import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
+import { StarRow } from "./StarRow";
 import {
   SETTINGS_TABS,
   settingsSearchEntries,
@@ -235,6 +241,7 @@ function HelpRows({ onLeave }: { onLeave: () => void }) {
         rel="noopener noreferrer"
         onLeave={onLeave}
       />
+      <StarRow />
     </>
   );
 }
@@ -1396,6 +1403,7 @@ export function SettingsModal() {
                 </TabsContent>
                 <TabsContent value="secrets">
                   <SavedSecretsSection />
+                  <SecretSourcesSection />
                 </TabsContent>
                 <TabsContent value="api">
                   <ApiTab />

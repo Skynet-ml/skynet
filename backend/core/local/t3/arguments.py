@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from .client import T3EngineError
+from .secret_sources import is_secret_reference
 
 _LONGEST_TEXT = 100
 _LONGEST_ID = 200
@@ -511,6 +512,12 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
         case "providers", "modeLimits", [account, str()] if _are_ids(account):
             return
         case "requests", "storeSecret", [chat_id, value] if _are_ids(chat_id) and _is_secret(value):
+            return
+        case "requests", "saveReference", [chat_id, request_id, value] if (
+            _are_ids(chat_id) and _is_request_id(request_id) and is_secret_reference(value)
+        ):
+            return
+        case "requests", "storeReference", [chat_id, value] if _are_ids(chat_id) and is_secret_reference(value):
             return
         case "requests", "useLinked", [chat_id, request_id, computer] if (
             _are_ids(chat_id, computer) and _is_request_id(request_id)

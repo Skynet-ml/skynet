@@ -6,8 +6,8 @@ import {
   Exit,
   Layer,
   ORCHESTRATION,
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  ORCHESTRATION_PROTOCOL_VERSION,
+  CLIENT_CAPABILITIES_QUERY_PARAM, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY, ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_VERSION, SETTINGS_SECRET_REFERENCES_CAPABILITY,
   RpcClient,
   RpcSerialization,
   Schedule,
@@ -185,6 +185,8 @@ export class T3Connection {
     );
     const url = new URL(ticketUrl);
     url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
+    // Without these T3 shows a secret reference as a stored value, and the next save would lose it.
+    url.searchParams.set(CLIENT_CAPABILITIES_QUERY_PARAM, [SETTINGS_SECRET_REFERENCES_CAPABILITY, HTTP_USAGE_LIMIT_SOURCES_CAPABILITY].join(","));
 
     const scope = await Effect.runPromise(Scope.make());
     let opened: () => void = () => {};

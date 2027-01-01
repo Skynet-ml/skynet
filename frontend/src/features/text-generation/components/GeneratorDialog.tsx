@@ -3,7 +3,12 @@
 import * as React from "react";
 
 import { EngineError, engineCall } from "@/features/local-engine";
-import type { TextGeneratorInfo, TextGeneratorInput } from "@/features/local-engine/types";
+import { isReference, SecretPlace } from "@/features/local-engine/secret-place";
+import type {
+  SecretReference,
+  TextGeneratorInfo,
+  TextGeneratorInput,
+} from "@/features/local-engine/types";
 import { serviceOf, TEXT_SERVICES, type TextService } from "@/features/local-runtime";
 import { useWait } from "@/shared/hooks/use-wait";
 import { msg } from "@/shared/lib/messages";
@@ -45,23 +50,24 @@ export function GeneratorDialog({
   const [name, setName] = React.useState(generator?.name ?? "");
   const [url, setUrl] = React.useState(generator?.url ?? "");
   const [key, setKey] = React.useState("");
+  const [place, setPlace] = React.useState<SecretReference | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const wait = useWait({ key: "text-generator-save", active: busy, failed: !!error });
   const custom = service === "custom";
-  const newAddress = !!generator?.hasKey && custom && url.trim() !== generator.url && !key;
+  const newAddress = !!generator?.hasKey && custom && url.trim() !== generator.url && !key && !place;
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || (place && !isReference(place))) return;
     const address = custom ? url.trim() : TEXT_SERVICES[service].url;
     if (!isAddress(address)) return setError(msg("text_generators.url_invalid"));
-    if (!custom && !key.trim() && !generator?.hasKey) return setError(msg("text_generators.key_missing"));
+    if (!custom && !place && !key.trim() && !generator?.hasKey) return setError(msg("text_generators.key_missing"));
     const input: TextGeneratorInput = {
       ...(generator && { id: generator.id }),
       name: name.trim(),
       kind: generator?.kind ?? TEXT_SERVICES[service].kind,
       url: address,
-      ...(key.trim() && { key: key.trim() }),
+      ...((place ?? key.trim()) && { key: place ?? key.trim() }),
     };
     setBusy(true);
     setError(null);
@@ -133,27 +139,36 @@ export function GeneratorDialog({
             <Label htmlFor={`${id}-key`} className="text-xs">
               {msg("settings.keys.field.key")}
             </Label>
-            <Input
-              {...field}
-              id={`${id}-key`}
-              type="password"
-              autoComplete="new-password"
-              dir="ltr"
-              maxLength={KEY_MAX}
-              value={key}
-              placeholder={
-                generator?.hasKey && !newAddress
-                  ? msg("text_generators.key_saved")
-                  : custom
-                    ? msg("settings.keys.key_optional_placeholder")
-                    : undefined
-              }
-              className={cn(TOUCH_FIELD_SM, "font-mono")}
-              onChange={(event) => {
-                setKey(event.target.value);
+            <SecretPlace
+              value={place}
+              onChange={(next) => {
+                setPlace(next);
                 setError(null);
               }}
-            />
+              disabled={busy}
+            >
+              <Input
+                {...field}
+                id={`${id}-key`}
+                type="password"
+                autoComplete="new-password"
+                dir="ltr"
+                maxLength={KEY_MAX}
+                value={key}
+                placeholder={
+                  generator?.hasKey && !newAddress
+                    ? msg("text_generators.key_saved")
+                    : custom
+                      ? msg("settings.keys.key_optional_placeholder")
+                      : undefined
+                }
+                className={cn(TOUCH_FIELD_SM, "font-mono")}
+                onChange={(event) => {
+                  setKey(event.target.value);
+                  setError(null);
+                }}
+              />
+            </SecretPlace>
             {newAddress && (
               <p className="text-xs text-muted-foreground">{msg("text_generators.key_new_address")}</p>
             )}
@@ -189,7 +204,7 @@ export function GeneratorDialog({
             }
             busy={busy}
             busyName="text-generator-save"
-            disabled={busy || (custom && !url.trim())}
+            disabled={busy || (custom && !url.trim()) || (place !== null && !isReference(place))}
             onSubmit={() => void submit()}
             onCancel={() => !busy && onClose()}
           />

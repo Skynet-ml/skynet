@@ -19,6 +19,7 @@ import {
   GithubLogo,
   GitlabLogo,
   GitMerge,
+  Key,
   Plus,
   Trash,
   UserCircle,
@@ -40,6 +41,8 @@ import { IconAction } from "@/shared/ui/repo-item";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Skeleton } from "@/shared/ui/skeleton";
+
+import { HostLoginDialog } from "./HostLoginDialog";
 
 const LIST_KEY = "settings:source-control";
 const readServices = timedRead(LIST_KEY, () =>
@@ -353,7 +356,9 @@ function MergeMethodRow() {
 export function SourceControlSection() {
   const { shown, data, failed, refreshing, reload } = useEngineRead(readServices);
   const wait = useFirstLoadWait(LIST_KEY, shown && !data && !failed, failed);
+  const [login, setLogin] = React.useState<string | null>(null);
   if (!shown) return null;
+  const loginHost = data?.hosts.find(({ kind }) => kind === login);
   const check = (
     <RetryIconButton
       label={msg("source_control.check")}
@@ -392,6 +397,13 @@ export function SourceControlSection() {
                   : programState(host)
               }
             >
+              {host.login && (
+                <IconAction
+                  label={formatMsg("host_login.title", { service: host.label })}
+                  icon={Key}
+                  onClick={() => setLogin(host.kind)}
+                />
+              )}
               <OfferedSwitch host={host} onSaved={() => reload()} />
             </Service>
           ))}
@@ -426,6 +438,14 @@ export function SourceControlSection() {
         )),
       )}
       <MergeMethodRow />
+      {loginHost?.login && (
+        <HostLoginDialog
+          host={loginHost}
+          login={loginHost.login}
+          onClose={() => setLogin(null)}
+          onSaved={() => reload()}
+        />
+      )}
     </section>
   );
 }

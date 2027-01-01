@@ -64,6 +64,9 @@ esac`,
   const pulls: FakePull[] = [];
   const requests: string[] = [];
   const unknown: string[] = [];
+  const stars = new Set<string>();
+  /** The app's sign-in page: the app ids that asked, and the next answer to a question for the token. */
+  const signIn = { clients: [] as (string | null)[], answer: { error: "authorization_pending" } as Record<string, unknown> };
   const issues = fakeIssues();
   const reviews = fakePulls();
   const repository = (name: string) => ({
@@ -108,6 +111,10 @@ esac`,
           return answer(200, { data: { repository: { pullRequest: found ? toNode(String(variables["name"]), found) : null } } });
         }
       }
+      if (url.pathname.startsWith("/login/")) {
+        signIn.clients.push(new URLSearchParams(text).get("client_id"));
+        return answer(200, url.pathname === "/login/device/code" ? { device_code: "d", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 1 } : signIn.answer);
+      }
       const [, name, rest] = /^\/repos\/acme\/([^/]+)(\/.*)?$/.exec(url.pathname) ?? [];
       if (url.pathname === "/orgs/acme/repos" && request.method === "POST") {
         const { name: made } = JSON.parse(text) as { name: string };
@@ -115,6 +122,11 @@ esac`,
         return answer(201, repository(made));
       }
       if (url.pathname === "/user") return answer(200, { login: "tester", id: 2, type: "User" });
+      if (url.pathname === "/user/installations") return answer(200, { total_count: 1, installations: [{ id: 1, repository_selection: "all", account: { login: "acme" } }] });
+      if (url.pathname.startsWith("/user/starred/")) {
+        if (request.method === "PUT") stars.add(url.pathname);
+        return stars.has(url.pathname) ? void response.writeHead(204).end() : answer(404, { message: "Not Found" });
+      }
       if (name && !rest) return answer(200, repository(name));
       const review = name && rest ? reviews.rest(request.method!, name, rest, text, request.headers.accept ?? "", url.searchParams) : undefined;
       if (typeof review === "string") return void response.writeHead(200, { "content-type": "text/plain" }).end(review);
@@ -146,6 +158,7 @@ esac`,
     reviews,
     requests,
     unknown,
+    signIn,
     stop: () => void server.close(),
   };
 }

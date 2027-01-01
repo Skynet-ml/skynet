@@ -4,11 +4,13 @@ import re
 from typing import Any
 
 from .client import T3EngineError
+from .secret_sources import is_secret_reference
 
 _KIND = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _NAME = re.compile(r"[^/\s]+(?:/[^/\s]+)+")
 _METHODS = {"merge", "squash", "rebase", "fast-forward"}
 _LONGEST = 500
+_LONGEST_TOKEN = 16_384
 
 
 def _is_text(value: Any) -> bool:
@@ -92,6 +94,15 @@ def _fits(method: str, args: list[Any]) -> bool:
             return fits and _is_kind(kind) and _is_text(host) and (account is None or _is_text(account))
         case "setHostOn", [{"kind": kind, "host": host, "on": bool()}]:
             return _is_kind(kind) and _is_text(host)
+        case "saveLogin", [{"kind": kind, "field": field, "value": value, **rest}]:
+            typed = isinstance(value, str) and bool(value.strip()) and len(value) <= _LONGEST_TOKEN
+            return not rest and _is_kind(kind) and _is_text(field) and (value is None or typed or is_secret_reference(value))
+        case "startAppSignIn" | "appSignInState" | "cancelAppSignIn" | "appSignOut", [{"kind": kind, "host": host, **rest}]:
+            return not rest and _is_kind(kind) and _is_text(host)
+        case "appAccess", [{"kind": kind, "host": host, "repository": repository}]:
+            return _is_kind(kind) and _is_text(host) and _is_text(repository)
+        case "starred" | "star", []:
+            return True
     return False
 
 

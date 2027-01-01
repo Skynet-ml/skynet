@@ -3,9 +3,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { parseEnv } from "node:util";
 import { sendHostPower } from "./host-power.ts";
+import { installOpProgram, ONE_PASSWORD_NAMES } from "./op-program.ts";
 import type { DesktopBackendBootstrap } from "./t3.ts";
 import { HOME_WIDGETS_ON } from "./types.ts";
 
@@ -88,8 +90,27 @@ function hasTraceServer(settingsPath: string): boolean {
   }
 }
 
-/** T3 gives agents its widget tools only with this flag. */
-export const WIDGET_TOOLS_ENV = { T3CODE_FEATURE_FLAGS: "home_widgets" } as const;
+/** Like T3's own file for its background service. The user writes it. */
+export const SERVICE_ENV_FILE = "service.env";
+
+/** Never put a value of this file in a log or in an answer. */
+export function readServiceEnv(baseDir: string): { readonly onePassword: Readonly<Record<string, string>>; readonly githubAppClientId: string | null } {
+  let values: Record<string, string | undefined> = {};
+  try {
+    values = parseEnv(readFileSync(join(baseDir, SERVICE_ENV_FILE), "utf8").replace(/^\uFEFF/, ""));
+  } catch {
+    // Most users have no such file, and T3 must start without it.
+  }
+  const flag = /(?:^|,)\s*github_app_client_id=([\w.-]+)\s*(?:,|$)/.exec(values["T3CODE_FEATURE_FLAGS"] ?? "");
+  return {
+    onePassword: Object.fromEntries(ONE_PASSWORD_NAMES.flatMap((name) => (values[name] ? [[name, values[name]]] : []))),
+    githubAppClientId: flag?.[1] ?? null,
+  };
+}
+
+/** T3 hides these features without their flag. One wrong entry turns all of them off. */
+export const featureFlags = (githubAppClientId: string | null): string =>
+  ["secret_providers", ...(HOME_WIDGETS_ON ? ["home_widgets"] : []), ...(githubAppClientId ? [`github_app_client_id=${githubAppClientId}`] : [])].join(",");
 
 /** The server ended before it was ready. */
 export class SidecarStartError extends Error {
@@ -129,12 +150,18 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   const logPath = join(options.baseDir, "sidecar.log");
   const log = openSync(logPath, "a", 0o600);
   const [command, ...args] = [...(options.wrapper ?? []), options.nodePath, "--import", SKYNET_GLOBAL, options.entry, "--bootstrap-fd", "3"];
+  const service = readServiceEnv(options.baseDir);
+  const hasSignIn = Object.keys(service.onePassword).length > 0;
+  // Windows cannot replace a process, so there the server holds the sign-in, as T3's own background service does.
+  const op = hasSignIn && process.platform !== "win32" ? installOpProgram(options.baseDir, options.nodePath, join(options.baseDir, SERVICE_ENV_FILE)) : undefined;
+  const signIn = op ? { PATH: [op.folder, options.env["PATH"]].filter(Boolean).join(delimiter) } : service.onePassword;
   const child = spawn(command!, args, {
     cwd: options.baseDir,
-    env: { ...exportEnv(settingsPath, options.env), ...(HOME_WIDGETS_ON ? WIDGET_TOOLS_ENV : {}) },
+    env: { ...exportEnv(settingsPath, options.env), ...signIn, T3CODE_FEATURE_FLAGS: featureFlags(service.githubAppClientId) },
     stdio: ["ignore", log, log, "pipe", ...(options.browserChannel ? (["pipe", "pipe"] as const) : []), ...(powerFd ? (["pipe"] as const) : [])],
   });
   closeSync(log);
+  if (child.pid) op?.allow(child.pid);
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
     child.once("error", () => resolve({ code: null, signal: null }));

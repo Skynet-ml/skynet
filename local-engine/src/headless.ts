@@ -51,7 +51,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
   "computerLinks/connect", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "issueTrackers/connect", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer",
-  "providers/save", "requests/saveSecret", "requests/storeSecret", "schedules/save", "traceServer/check", "traceServer/save",
+  "providers/save", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "secretSources/check", "schedules/save", "sourceControl/saveLogin", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -102,7 +102,7 @@ export const METHODS = {
   import: { scan: "o?", import: "a", delete: "s", used: "s" },
   handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
   movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
-  requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", useLinked: "sss", declineLink: "ss", declineHandoff: "ss" },
+  requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", saveReference: "sso", storeReference: "so", useLinked: "sss", declineLink: "ss", declineHandoff: "ss" },
   homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },
   browser: { watchServers: STREAMED, stopServer: "nn", agentAccess: "s?", setAgentAccess: "o", report: "o", clearProfile: "s" },
   storage: { database: "", shrinkDatabase: "", cleanup: "", changeCleanup: "o", runCleanup: "", lastCleanup: "" },
@@ -111,11 +111,12 @@ export const METHODS = {
   git: { watchStatus: STREAMED, watchRepositories: STREAMED, run: STREAMED, createBranch: "ss", switchBranch: "ss", pull: "ss?", init: "s" },
   pullRequests: { watchLinks: STREAMED, link: "ss", unlink: "ss", setWatching: "ssb", resolve: "ss", prepare: "o" },
   pullReviews: {
-    list: "", locate: "ss?", glance: "ss?", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
+    list: "", locate: "ss?", glance: "ss?", checks: "o", get: "ob?", watch: STREAMED, merge: "oo", run: "oo", comment: "os", reply: "oss", setResolved: "osb", setViewed: "osb", submitReview: "oo",
     react: "oo", edit: "oo", editComment: "oos", labels: "o", setLabel: "osb", reviewers: "os?", requestReviewer: "oob", stack: "o", runStack: "oo", artifacts: "oo", filterOptions: "o", breakdown: "o", chats: "o", omittedPatch: "os", commitPatch: "os", fileContents: "oo",
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
-  sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o" },
+  secretSources: { list: "", save: "o", remove: "s", check: "o" },
+  sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o", saveLogin: "o", startAppSignIn: "o", appSignInState: "o", cancelAppSignIn: "o", appSignOut: "o", appAccess: "o", starred: "", star: "" },
   issues: {
     list: "o", get: "sb?", olderComments: "ss", choices: "s", create: "o", edit: "so", comment: "ss", setState: "ss", setLabels: "sa", setAssignees: "sa",
     states: "a", watchLinks: STREAMED, link: "ss", unlink: "ss", templates: "s", react: "so",

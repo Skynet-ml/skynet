@@ -38,6 +38,7 @@ import { HostLink, IconAction, ItemBones, Markdown, WriteBox } from "@/shared/ui
 import { cn } from "@/shared/lib/utils";
 import { useSummaryLink } from "../hooks/use-summary-link";
 import { text } from "../text";
+import { AppAccessNote } from "./AppAccessNote";
 import type {
   DraftComment,
   GuideSlot,
@@ -232,6 +233,7 @@ export function PullView({
 
   return (
     <article className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+      <AppAccessNote host={new URL(pull.url).host} repository={pull.repository} />
       <header className="flex flex-col gap-2 px-4 pt-4 pb-2">
         {onBack && <BackLink label={text("back")} onClick={onBack} />}
         <div className="flex flex-wrap items-start justify-end gap-x-3 gap-y-2">
