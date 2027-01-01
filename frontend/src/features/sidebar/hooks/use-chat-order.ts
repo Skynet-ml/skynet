@@ -46,22 +46,15 @@ interface ChatOrder {
 
 const EMPTY: ChatOrder = { ids: [], unsent: null, copied: true, savedAt: null, moves: [], unsaved: [] };
 
-/** The kept order with the places that the engine's newer list gives, and then with `moves`. */
+/** The order to show: the kept order with the engine's newer list, and with `moves`. */
 function settled(
   { ids, unsent, copied, savedAt }: ChatOrder,
   engineOn: boolean,
   known: readonly ChatSummary[],
   moves: readonly ChatMove[],
 ): readonly string[] {
-  if (!engineOn || !copied || unsent !== null || savedAt === known) return moves.reduce(withMove, ids);
-  // The list can come before the answer to a move. Then it holds that move, and the web chats must
-  // not change their places for it.
-  let own = ids;
-  for (let held = 0; held <= moves.length; held += 1) {
-    if (same(withEngineOrder(own, known), own)) return moves.slice(held).reduce(withMove, own);
-    if (held < moves.length) own = withMove(own, moves[held]!);
-  }
-  return moves.reduce<readonly string[]>(withMove, withEngineOrder(ids, known));
+  const older = !engineOn || !copied || unsent !== null || savedAt === known;
+  return older ? moves.reduce(withMove, ids) : withEngineOrder(ids, known, moves);
 }
 
 function isCopied(): boolean {
@@ -267,12 +260,15 @@ export function useChatOrder(): { order: readonly string[]; changeOrder: (ids: s
     (ids: string[], movedId: string) => {
       const number = ++lastMove.current;
       takeTheirs();
+      // Each web chat stays under the chat that the user sees above it, also when that chat moves away.
+      if (now.current.moves.length === 0)
+        update({ ids: settled(now.current, engineOn, knownEngineChats(), []) });
       const moves = [...now.current.moves, { number, ids, moved: [movedId] }];
       if (!engineOn || !ids.some(isKnownEngineChat)) return keep(moves, newMark(), { moves: [] });
       update({ moves });
       send(number);
     },
-    [engineOn, order, send, keep, takeTheirs, update],
+    [engineOn, send, keep, takeTheirs, update],
   );
   return { order, changeOrder };
 }

@@ -30,25 +30,26 @@ export function applyChatOrder<T extends { id: string }>(
  * Make the stored order after the user moves a row.
  *
  * Args:
- *   stored: The stored chat ids before the move.
+ *   stored: The stored ids before the move.
  *   shownIds: The ids of all rows on view before the move, in the order on view.
- *   movedIds: Some or all of the ids on view, in their new order.
+ *   nextIds: The ids of the moved row's own group, in their new order.
+ *   movedId: The row that the user moved.
  *
  * Returns:
- *   The new stored order. The moved ids take the places they held together, in the new
- *   order. A stored id that is not on view (a chat not loaded, or filtered out) keeps its place.
+ *   The new stored order. Only the moved id changes its place: it goes directly after the row above
+ *   it in its group, or, at the top, before the row below it.
  */
-export function reorderChatIds(
+export function moveId(
   stored: readonly string[],
   shownIds: readonly string[],
-  movedIds: readonly string[],
+  nextIds: readonly string[],
+  movedId: string,
 ): string[] {
-  const known = new Set(stored);
-  const base = [...new Set(shownIds.filter((id) => !known.has(id))), ...new Set(stored)];
-  const moved = new Set(movedIds);
-  const queue = movedIds.filter((id) => base.includes(id));
-  let next = 0;
-  return base.map((id) => (moved.has(id) ? queue[next++]! : id));
+  const fresh = shownIds.filter((id) => !stored.includes(id));
+  const next = [...fresh, ...stored].filter((id) => id !== movedId);
+  const at = nextIds.indexOf(movedId);
+  next.splice(at > 0 ? next.indexOf(nextIds[at - 1]!) + 1 : next.indexOf(nextIds[1]!), 0, movedId);
+  return next;
 }
 
 /** What the engine tells of a chat's place. */
@@ -57,36 +58,6 @@ export interface EnginePlace {
   pinned: boolean;
   /** Sorts as plain text. Null, or none from an older engine: the chat has no place in the engine's order. */
   orderKey?: string | null;
-}
-
-/**
- * Put the engine's order of its chats into the stored order, which also holds the other chats.
- *
- * Args:
- *   stored: The stored chat ids, first to last.
- *   places: The engine's chats. Pinned chats and the others have separate orders.
- *
- * Returns:
- *   The order to show. The engine's chats take the places that they hold together, in the
- *   engine's order. A chat of the engine that the stored order does not hold goes first.
- */
-export function withEngineOrder(
-  stored: readonly string[],
-  places: readonly EnginePlace[],
-): string[] {
-  let order: string[] = [...stored];
-  for (const pinned of [false, true]) {
-    const keys = new Map(
-      places
-        .filter((chat) => chat.pinned === pinned && typeof chat.orderKey === "string")
-        .map((chat) => [chat.id, chat.orderKey!]),
-    );
-    const sorted = [...keys.keys()].sort((a, b) =>
-      keys.get(a)! < keys.get(b)! ? -1 : keys.get(a)! > keys.get(b)! ? 1 : 0,
-    );
-    order = reorderChatIds(order, sorted, sorted);
-  }
-  return order;
 }
 
 /** One move of the user. */
@@ -116,4 +87,36 @@ export function withMove(order: readonly string[], { ids, moved }: ChatMove): re
     next.splice(neighbour === undefined ? 0 : next.indexOf(neighbour) + 1, 0, id);
   });
   return next;
+}
+
+/**
+ * Make the order to show. The engine gives the order of its chats. Each other chat goes directly
+ * after the chat that is above it in this browser's order, or to the top.
+ *
+ * Args:
+ *   ids: This browser's order, which also holds the engine's chats.
+ *   places: The engine's chats. Pinned chats and the others have separate orders.
+ *   moves: The open moves, oldest first. The engine's order can have them already.
+ *
+ * Returns:
+ *   The order with the moves: the pinned chats of the engine, then its others, with the other chats between.
+ */
+export function withEngineOrder(
+  ids: readonly string[],
+  places: readonly EnginePlace[],
+  moves: readonly ChatMove[],
+): readonly string[] {
+  const engine = [true, false].flatMap((pinned) => {
+    const sorted = places
+      .filter((chat) => chat.pinned === pinned && typeof chat.orderKey === "string")
+      .sort((a, b) => (a.orderKey! < b.orderKey! ? -1 : Number(a.orderKey! > b.orderKey!)))
+      .map((chat) => chat.id);
+    const own = (list: readonly string[]) => list.filter((id) => sorted.includes(id));
+    return moves.reduce<readonly string[]>(
+      (order, move) => withMove(order, { ids: own(move.ids), moved: own(move.moved) }),
+      sorted,
+    );
+  });
+  // The chats that the engine's order does not hold take their places from this browser's order.
+  return withMove(engine, { ids: moves.reduce(withMove, ids), moved: [] });
 }

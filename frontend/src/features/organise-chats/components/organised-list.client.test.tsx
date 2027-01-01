@@ -519,3 +519,43 @@ void test("archive and unpin ask first only when the user turned the question on
     }
   }
 });
+
+void test("Alt+Down goes past the chats of another group, and the engine gets the move", async () => {
+  const keys = { a1: "1", x: "2", a2: "3" };
+  start(true, [
+    chat("a1", { group: "Launch", orderKey: keys.a1 }),
+    chat("x", { orderKey: keys.x }),
+    chat("a2", { group: "Launch", orderKey: keys.a2 }),
+  ]);
+  // The engine has this browser's order, so a move names its chat.
+  window.localStorage.setItem("app.sidebar.chats.order_in_engine", "1");
+  const view = await mount(<SidebarChats active />);
+  const shown = () => view.container.textContent!.match(/Chat (a1|a2|x)/g)!.filter((name) => name !== "Chat x");
+  /** The last order that the engine got, without the chats of the other tests. */
+  const sent = () => {
+    const { method, args } = calls.at(-1)!;
+    assert.equal(method, "setOrder");
+    const [ids, moved] = args as [string[], string[]];
+    return [ids.filter((id) => id in keys), moved];
+  };
+  const press = async (title: string, key: string) => {
+    const row = [...view.container.querySelectorAll("li")].find((li) => li.textContent!.includes(title))!;
+    await React.act(async () => {
+      row
+        .querySelector("button")!
+        .dispatchEvent(new window.KeyboardEvent("keydown", { key, altKey: true, bubbles: true }));
+    });
+    await settle();
+  };
+  try {
+    assert.deepEqual(shown(), ["Chat a1", "Chat a2"]);
+    await press("Chat a1", "ArrowDown");
+    assert.deepEqual(sent(), [["x", "a2", "a1"], ["a1"]]);
+    assert.deepEqual(shown(), ["Chat a2", "Chat a1"]);
+    await press("Chat a1", "ArrowUp");
+    assert.deepEqual(sent(), [["x", "a1", "a2"], ["a1"]]);
+    assert.deepEqual(shown(), ["Chat a1", "Chat a2"]);
+  } finally {
+    await view.unmount();
+  }
+});

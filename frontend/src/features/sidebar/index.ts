@@ -1,5 +1,5 @@
 export type { ChatSort, ChatSortDirection } from "./lib/chat-groups";
-export { applyChatOrder, reorderChatIds } from "./lib/chat-order";
+export { applyChatOrder, moveId } from "./lib/chat-order";
 export {
   readCollapsedGroups,
   toggleCollapsedGroup,

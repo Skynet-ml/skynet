@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ConversationList } from "@/features/agent-panel";
 import {
   CONTEXT_MENU_PARTS,
-  reorderChatIds,
+  moveId,
   SidebarListEmpty,
   SidebarListError,
   VIEW_MENU_CLASS,
@@ -95,15 +95,10 @@ export function OrganisedChats({
       {moreItems}
     </>
   );
-  const onReorder = (ids: string[], movedId: string) =>
-    onOrder(
-      reorderChatIds(
-        order,
-        sorted.map(({ chat }) => chat.id),
-        ids,
-      ),
-      movedId,
-    );
+  const onReorder = (ids: string[], movedId: string) => {
+    const shownIds = sorted.map(({ chat }) => chat.id);
+    onOrder(moveId(order, shownIds, ids, movedId), movedId);
+  };
   return (
     <>
       {/* The same area as in the app's SidebarChats: it fills the pane, so the space under the

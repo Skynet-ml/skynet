@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { moveId } from "../../frontend/src/features/sidebar/lib/chat-order.ts";
 import { startTurnsChat } from "../fake/turns-chat.ts";
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
@@ -103,6 +104,27 @@ test("the moves of two windows both stay, in both orders, also with the old list
   await run.chat.organise.setOrder(["p1", "p2", "p3"], []);
   assert.deepEqual(await order("p1", "p2", "p3"), ["p3", "p2", "p1"], "a list without a moved chat changes nothing");
   await run.chat.organise.setOrder(["p2", "p1", "p3"]);
+});
+
+test("a move in one group of the list goes past the chats of the other groups", async () => {
+  const all = ["g1", "x", "g2", "y", "g3"];
+  for (const id of all) await run.open(id);
+  // The sidebar shows g1, g2, g3 in one group. Each move gives the new order of that group.
+  for (const [group, moved] of [
+    [["g2", "g1", "g3"], "g1"],
+    [["g2", "g1", "g3"], "g2"],
+    [["g1", "g3", "g2"], "g2"],
+    [["g2", "g3", "g1"], "g1"],
+    [["g3", "g1", "g2"], "g3"],
+  ] as const) {
+    await run.chat.organise.setOrder(all);
+    // "web" is not a chat of the engine.
+    const shown = ["g1", "x", "web", "g2", "y", "g3"];
+    const ids = moveId(shown, shown, group, moved).filter((id) => id !== "web");
+    await run.chat.organise.setOrder(ids, [moved]);
+    assert.deepEqual(await order("g1", "g2", "g3"), group);
+    assert.deepEqual(await order(...all), ids);
+  }
 });
 
 test("an old order does not replace the order that T3 has", async () => {

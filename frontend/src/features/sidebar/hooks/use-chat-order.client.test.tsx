@@ -119,7 +119,7 @@ void test("a move with the engine off goes to the engine when it answers, and sh
     assert.deepEqual(view.order, ["b", "web", "a"]);
     // From here the engine's order counts again.
     await React.act(async () => place("a", "0"));
-    assert.deepEqual(view.order, ["a", "web", "b"]);
+    assert.deepEqual(view.order, ["a", "b", "web"]);
     await React.act(async () => place("a", "1"));
   });
 });
@@ -161,9 +161,9 @@ void test("a saved move stays when the move after it fails", async () => {
   });
 });
 
-void test("the engine's order shows, and a web chat keeps its place in this browser", async () => {
+void test("the engine's order shows, and a web chat stays under the chat above it in this browser", async () => {
   await mounted(["b", "web", "a"], true, async () => {
-    assert.deepEqual(view.order, ["a", "web", "b"]);
+    assert.deepEqual(view.order, ["a", "b", "web"]);
     await React.act(async () => place("a", "3"));
     assert.deepEqual(view.order, ["b", "web", "a"]);
     await React.act(async () => place("a", "1"));
@@ -614,3 +614,31 @@ void test("a web chat stays in its place when the engine's list comes before the
     await React.act(async () => place("b", "2"));
   });
 });
+
+for (const early of [true, false])
+  void test(`a web chat stays under its chat when the engine's order is not the stored one; the list comes ${early ? "before" : "after"} the answer`, async () => {
+    // Another device put "c" before "b".
+    await React.act(async () => place("c", "15"));
+    await mounted(["a", "b", "web", "c"], true, async () => {
+      assert.deepEqual(view.order, ["a", "c", "b", "web"]);
+      await React.act(async () => view.changeOrder(["c", "b", "web", "a"], "a"));
+      const list = () => React.act(async () => place("a", "3"));
+      if (early) await list();
+      assert.deepEqual(view.order, ["c", "b", "web", "a"]);
+      await answer(0);
+      if (!early) await list();
+      assert.deepEqual(view.order, ["c", "b", "web", "a"]);
+      assert.deepEqual(stored(), ["c", "b", "web", "a"]);
+      await React.act(async () => place("a", "1"));
+      // The user drags the chat above "web" away: "web" stays.
+      assert.deepEqual(view.order, ["a", "c", "b", "web"]);
+      await React.act(async () => view.changeOrder(["b", "a", "c", "web"], "b"));
+      if (early) await React.act(async () => place("b", "0"));
+      assert.deepEqual(view.order, ["b", "a", "c", "web"]);
+      await answer(1);
+      await React.act(async () => place("b", "00"));
+      assert.deepEqual(view.order, ["b", "a", "c", "web"]);
+      await React.act(async () => place("b", "2"));
+    });
+    await React.act(async () => place("c", null));
+  });
