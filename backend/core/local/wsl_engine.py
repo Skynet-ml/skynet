@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import ntpath
 import os
 import shlex
 import subprocess
@@ -28,6 +29,12 @@ _DATA = ".skynet/engine"
 _SECONDS = 20.0
 # Each of these makes a path that Windows or the line-based answers would read in another way.
 _UNSAFE = frozenset("\0\r\n\\")
+
+# The same rules as isManagedWindows in desktop/src/main/wsl-engine.ts, which checks before the first start.
+_POLICY_FILE = r"C:\Program Files\T3Code\policy.json"
+_POLICIES = r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies"
+_REGISTRY = ntpath.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "reg.exe")
+_REGISTRY_SECONDS = 8.0
 
 
 def is_on() -> bool:
@@ -84,6 +91,56 @@ def t3_options() -> dict[str, Any]:
         "baseDir": f"{settings.engine_wsl_home}/{_DATA}",
         "nodePath": f"{root}/node",
     }
+
+
+def _registry_lines(*query: str) -> list[str]:
+    """Read keys of the Windows registry.
+
+    Args:
+        *query: The key, and the options of ``reg.exe query``.
+
+    Returns:
+        The lines of the answer, in lower case.
+    """
+    answer = subprocess.run(
+        [_REGISTRY, "query", *query, "/reg:64"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=_REGISTRY_SECONDS,
+        check=True,
+        **new_group_kwargs(),
+    ).stdout.decode("latin-1")
+    return [line.strip().lower() for line in answer.splitlines() if line.strip()]
+
+
+def is_managed() -> bool:
+    """Tell whether a T3 policy of Windows applies to this computer.
+
+    The engine in the Linux system cannot read it, so it must not run there.
+
+    Returns:
+        True also when Windows does not show whether there is a policy.
+    """
+    try:
+        os.lstat(_POLICY_FILE)
+        return True
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return True
+    try:
+        key = _POLICIES
+        for name in ("T3Tools", "T3Code"):
+            children = _registry_lines(key)
+            key = f"{key}\\{name}"
+            if key.lower() not in children:
+                return False
+        # Group Policy can leave these keys empty. Each other line is a value or an unknown key.
+        empty = {name.lower() for name in (key, f"{key}\\Clients", f"{key}\\AllowedDrivers")}
+        return not empty.issuperset(_registry_lines(key, "/s"))
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("Windows did not show its policies: %s", type(error).__name__)
+        return True
 
 
 def report_failure() -> None:

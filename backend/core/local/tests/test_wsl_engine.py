@@ -140,3 +140,43 @@ def test_a_project_key_names_the_linux_system(home: Path, monkeypatch: pytest.Mo
     assert wsl_engine.project_key("/home/ada/app") == "\\\\wsl.localhost\\Ubuntu\\home\\ada\\app"
     monkeypatch.setattr(settings, "engine_wsl_distro", "")
     assert wsl_engine.project_key(home) == str(home)
+
+
+_T3 = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\T3Tools"
+
+
+@pytest.mark.parametrize(
+    ("keys", "managed"),
+    [
+        ({"Policies": ["HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\Other"]}, False),
+        ({"Policies": [_T3], "T3Tools": [f"{_T3}\\Other"]}, False),
+        ({"Policies": [_T3], "T3Tools": [f"{_T3}\\T3Code"], "T3Code": [f"{_T3}\\T3Code\\Clients"]}, False),
+        ({"Policies": [_T3], "T3Tools": [f"{_T3}\\T3Code"], "T3Code": ["    Made    REG_SZ    up"]}, True),
+        ({"Policies": [_T3], "T3Tools": [f"{_T3}\\T3Code"], "T3Code": [f"{_T3}\\T3Code\\Unknown"]}, True),
+        # Windows lists the key but does not show it.
+        ({"Policies": [_T3]}, True),
+        ({}, True),
+    ],
+)
+def test_a_policy_of_windows_or_no_answer_counts_as_managed(
+    home: Path, keys: dict[str, list[str]], managed: bool
+) -> None:
+    """Only a clear list of the registry without a T3 value lets the engine start in the Linux system.
+
+    Args:
+        home: The home folder in the Linux system.
+        keys: The lines that the registry shows for each key.
+        managed: The expected answer.
+    """
+    registry = home.parent / "registry"
+    (registry / "Policies").unlink()
+    for name, lines in keys.items():
+        (registry / name).write_bytes("\r\n".join(["", *lines, ""]).encode())
+    assert wsl_engine.is_managed() is managed
+
+
+def test_a_policy_file_counts_as_managed(home: Path) -> None:
+    """The file of a policy is enough, whatever it holds."""
+    assert not wsl_engine.is_managed()
+    (home.parent / "policy.json").touch()
+    assert wsl_engine.is_managed()

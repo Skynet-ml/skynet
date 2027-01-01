@@ -321,3 +321,22 @@ async def test_an_engine_that_never_starts_in_wsl_goes_back_to_windows(
     await engine.stop()
     assert len((tmp_path / "calls").read_text().splitlines()) == 2
     assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_a_policy_that_comes_later_stops_the_next_start_in_wsl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine in WSL cannot read a Windows policy, so after its end it does not start there again."""
+    home = turn_on(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    engine = T3Engine()
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    (tmp_path / "policy.json").touch()
+    starts = home / ".skynet" / "engine" / "starts"
+    os.kill(json.loads(starts.read_text())["pid"], signal.SIGKILL)
+    await _until(lambda: engine.status()["state"] == "failed")
+    await engine.stop()
+    assert len(starts.read_text().splitlines()) == 1
+    assert json.loads((tmp_path / "wsl-engine-failed.json").read_text()) == {"distro": "Ubuntu"}

@@ -175,6 +175,14 @@ class T3Engine:
                 return
         wait = _FIRST_WAIT_SECONDS
         while not self._stopping:
+            # The desktop app checked only before its own start, and a policy can come later.
+            if in_wsl and await asyncio.to_thread(wsl_engine.is_managed):
+                logger.error("Chat engine does not start in WSL: a policy can apply to this computer")
+                self._set("failed", _FATAL[77])
+                await asyncio.to_thread(wsl_engine.report_failure)
+                return
+            if self._stopping:
+                return
             started = time.monotonic()
             try:
                 code = await self._run_once(version)

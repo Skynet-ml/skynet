@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from ...config import settings
+from .. import wsl_engine
 
 DISTRO = "Ubuntu"
 # It knows one Linux system. It notes its arguments, and a file named ``broken`` makes it fail.
@@ -21,6 +22,10 @@ printf '%s\\n' "$*" >> "$here/calls"
 while [ "$1" != --exec ]; do shift; done
 shift
 exec "$@"
+"""
+# It shows the file with the name of the key, as ``Policies``, and fails without that file.
+_REGISTRY = r"""#!/bin/sh
+exec cat "$(dirname "$0")/registry/${2##*\\}"
 """
 
 
@@ -45,6 +50,13 @@ def turn_on(monkeypatch: pytest.MonkeyPatch, folder: Path) -> Path:
     node.chmod(0o755)
     fake = Path(__file__).parents[1] / "t3" / "tests" / "fake_engine.py"
     (root / "engine.mjs").write_text(fake.read_text())
+    registry = folder / "reg.exe"
+    registry.write_text(_REGISTRY)
+    registry.chmod(0o755)
+    (folder / "registry").mkdir()
+    (folder / "registry" / "Policies").touch()
+    monkeypatch.setattr(wsl_engine, "_REGISTRY", str(registry))
+    monkeypatch.setattr(wsl_engine, "_POLICY_FILE", str(folder / "policy.json"))
     for name, value in {
         "exe": str(wsl),
         "distro": DISTRO,
