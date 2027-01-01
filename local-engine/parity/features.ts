@@ -45,7 +45,7 @@ export const T3_FEATURES = {
   models: { name: "Model picker, model options and favourites", size: "small", ui: connected(`${agent}/composer-model-menu.tsx ${clis}/CliModelSettings.tsx`) },
   "queue-steer": { name: "Queue messages, change them, or steer the running turn", size: "small", ui: connected(`${agent}/pending-messages.tsx ${agent}/use-steer-queue.ts ${panel}/EngineQueue.tsx`) },
   "plan-mode": { name: "Plan mode, proposed plans and to-do lists", size: "small", ui: connected(`${panel}/ProposedPlanCard.tsx ${panel}/TodoProgressPanel.tsx`) },
-  rewind: { name: "Go back to an earlier message, with or without the files", size: "small", ui: connected(`${agent}/rewind-dialog.tsx features/agent-panel/hooks/use-rewind.ts`) },
+  rewind: { name: "Go back to an earlier message, with or without the files", size: "small", ui: connected(`${agent}/rewind-dialog.tsx features/agent-panel/hooks/use-rewind.ts features/agent-panel/lib/edit-turn.ts`) },
   diffs: { name: "See the changes of a turn, a chat or a branch", size: "medium", ui: connected(`${panel}/WorkspaceChangesCard.tsx ${tabs}/changes-tab.tsx ${settings}/DiffDefaultRows.tsx`) },
   subagents: { name: "See and stop subagents", size: "medium", ui: connected(`${tabs}/subagents-tab.tsx ${agent}/subagent-model.tsx`) },
   "limit-usage": { name: "Limits of each account, with resets", size: "small", ui: connected("features/local-usage/components/LocalCliUsagePanel.tsx features/local-usage/components/UsageSources.tsx") },

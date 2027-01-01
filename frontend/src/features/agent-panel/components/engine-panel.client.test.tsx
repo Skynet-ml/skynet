@@ -667,6 +667,45 @@ void test("a plan, an answer and a tagged model start no turn of a CLI that the 
   });
 });
 
+void test("the find bar asks the engine for text in a drawn page, and marks that page", async () => {
+  const asked: unknown[][] = [];
+  results = {
+    "/visuals/open": () => ({ kind: "html", title: "Sales", html: "<p>walrus</p>", height: 100, heights: [] }),
+    "/threads/find": (args) => (asked.push(args), ["call-1"]),
+  };
+  const chat = await codexChat(["plan_mode"], [{ id: "call-1", tool: "show_chart", status: "done", payload: { visual: true } }]);
+  await wait(50);
+  // jsdom has no layout and no style sheet: the chat is in view, and its pane scrolls.
+  const box = { top: 0, bottom: 20, left: 0, right: 50, width: 50, height: 20 };
+  const rects = mock.method(dom.window.Element.prototype, "getClientRects", () => [box] as never);
+  Object.assign(dom.window.Range.prototype, { getBoundingClientRect: () => box });
+  for (const pane of chat.container.querySelectorAll<HTMLElement>("[class*=overflow-y-auto]")) pane.style.overflowY = "auto";
+  await React.act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", code: "KeyF", ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  rects.mock.restore();
+  const input = chat.container.querySelector<HTMLInputElement>("[role=search] input");
+  assert.ok(input, "the find bar opens");
+  await React.act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "walrus");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  await wait(600);
+  assert.deepEqual(asked, [["a", "walrus"]]);
+  assert.ok(chat.container.querySelector("[data-find-current] iframe"), "the page has the mark");
+});
+
+void test("an edit and a new answer show only when the engine's account can go back", async () => {
+  let rollsBack = false;
+  results = { "/providers/list": () => [{ account: "codex", installed: true, signIn: "signed_in", rollsBack }] };
+  await codexChat(["plan_mode", "rollback"]);
+  assert.equal(buttons("Try again").length, 0, "the engine's no wins over the CLI's own list");
+  rollsBack = true;
+  await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await wait(100);
+  assert.ok(buttons("Try again").length);
+});
+
 void test("a call that draws a visual shows the visual under its row, outside the steps' fold", async () => {
   const opened: unknown[][] = [];
   results = { "/visuals/open": (args) => (opened.push(args), { kind: "html", title: "Sales", html: "<p>Sales</p>", height: 100, heights: [] }) };

@@ -196,3 +196,25 @@ test("a chat says how many of its subagents run and the last two accounts that i
   assert.ok(!("runningSubagents" in shell.summaries()[1]!));
   shell.close();
 });
+
+test("the one list of T3 has the older settled chats too", async () => {
+  let feed!: (item: unknown) => void;
+  let asked: unknown;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, input: () => unknown, listener: (item: unknown) => void) => {
+      if (method === ORCHESTRATION.subscribeShell) [feed, asked] = [listener, input()];
+      return () => {};
+    },
+  } as unknown as T3Connection);
+  assert.deepEqual(asked, {}, "T3 leaves out older settled chats only when omitOlderSettled asks for it");
+  const old = DateTime.makeUnsafe("2020-01-01T00:00:00Z");
+  feed({ kind: "snapshot", snapshot: { projects: [], threads: [{
+    id: "old", projectId: "p1", title: "Old", status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, settledOverride: "settled", settledAt: old, deletedAt: null, createdAt: old, updatedAt: old,
+  }] } });
+  await shell.ready();
+  assert.deepEqual(shell.summaries().map(({ id }) => id), ["old"]);
+  shell.close();
+});

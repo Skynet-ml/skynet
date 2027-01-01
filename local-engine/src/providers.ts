@@ -99,6 +99,7 @@ export function toAccount(provider: ServerProvider, cursor = { sdkMissing: false
     permissionModes: provider.supportedRuntimeModes ?? ["approval-required", "auto-accept-edits", "auto", "full-access"],
     canSignOut: canSignOut(provider),
     readsFolder: provider.investigatesCheckout !== false,
+    rollsBack: provider.supportsConversationRollback !== false,
     color: normalizeProviderAccentColor(provider.accentColor) ?? null,
     mark: provider.badgeLabel ?? null,
     incompatible: incompatible(provider),

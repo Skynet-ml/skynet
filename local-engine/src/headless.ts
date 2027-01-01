@@ -62,7 +62,7 @@ const STREAMED = "streamed";
  */
 export const METHODS = {
   threads: {
-    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
+    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", find: "ss", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
     delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", linkTitles: "a", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },

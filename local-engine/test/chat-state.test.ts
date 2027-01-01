@@ -25,7 +25,7 @@ async function answered(chatId: string) {
   const chat = await run.open(chatId);
   await chat.send("hello");
   await chat.ends(1);
-  for (let tries = 0; (await summary(chatId)).status === "working" && tries < 100; tries++) await sleep(50);
+  for (let tries = 0; (await summary(chatId)).status !== "idle" && tries < 100; tries++) await sleep(50);
   return chat;
 }
 

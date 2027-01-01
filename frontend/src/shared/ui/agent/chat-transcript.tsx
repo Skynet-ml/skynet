@@ -10,7 +10,7 @@ import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 
 import { AgentBubble } from "./agent-bubble";
 import { ChatFindContext } from "./chat-find";
-import { ChatFind } from "./chat-find-bar";
+import { ChatFind, type FindEntries } from "./chat-find-bar";
 import { compactionSlots, placeSlots, type CompactionSlot, type SlotPlace } from "./compaction-slots";
 import { CliAccountTextContext, MessageActions, storedAccountText } from "./message-actions";
 import { SelectionCite } from "./selection-cite";
@@ -93,6 +93,7 @@ interface ChatTranscriptProps {
   cliAccountText?: (account: TurnAccount) => string | null;
   /** Cmd+F (Ctrl+F) finds text in this chat, also in its folded work. */
   find?: boolean;
+  findEntries?: FindEntries;
   /** Put selected agent text, as Markdown, into the next message; no button without it. */
   onCite?: (markdown: string) => void;
   /** Ask about selected agent text in a side chat; no button without it. */
@@ -114,6 +115,7 @@ export function ChatTranscript({
   onRewind,
   onFork,
   find = false,
+  findEntries,
   onCite,
   onAskSide,
   ...turns
@@ -153,14 +155,14 @@ export function ChatTranscript({
           />
         </ChatFindContext.Provider>
       </CliAccountTextContext.Provider>
-      {find && <ChatFind marker={marker} onQuery={setQuery} />}
+      {find && <ChatFind marker={marker} onQuery={setQuery} findEntries={findEntries} />}
       {onCite && <SelectionCite marker={marker} onCite={onCite} onAskSide={onAskSide} />}
       {trailing}
     </ToolNamesContext.Provider>
   );
 }
 
-type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend" | "find" | "onCite" | "onAskSide"> & {
+type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend" | "find" | "findEntries" | "onCite" | "onAskSide"> & {
   onRegenerate: (index: number) => void;
 };
 

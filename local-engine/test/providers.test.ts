@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { eventually, startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
 import type { SignInStep } from "../src/index.ts";
+import { toAccount } from "../src/providers.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, watch } from "./harness.ts";
 
 /** T3's own download of Codex, as it lies there when T3 starts. */
@@ -236,6 +237,14 @@ test("an account says whether the engine can sign it out", async () => {
 
   const reads = Object.fromEntries((await fake.chat.providers.list()).map((entry) => [entry.driver, entry.readsFolder]));
   assert.deepEqual([reads.claudeAgent, reads.codex, reads.cursor, reads.acpRegistry], [true, true, false, false]);
+
+  assert.ok((await fake.chat.providers.list()).every((entry) => entry.rollsBack), "T3 reads a CLI that says nothing as one that can go back");
+});
+
+test("an account says when its CLI cannot go back to an earlier message", () => {
+  const provider = { instanceId: "one", driver: "codex", enabled: true, installed: true, version: null, status: "ready", auth: { status: "unknown" }, models: [], slashCommands: [], skills: [] };
+  const rollsBack = (supportsConversationRollback?: boolean) => toAccount({ ...provider, supportsConversationRollback } as never).rollsBack;
+  assert.deepEqual([rollsBack(false), rollsBack(true), rollsBack()], [false, true, true]);
 });
 
 test("the ACP registry can be searched, from T3's saved copy when there is no network", async () => {

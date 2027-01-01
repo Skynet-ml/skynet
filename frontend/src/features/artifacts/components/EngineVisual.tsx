@@ -84,7 +84,7 @@ export function EngineVisual({
     );
   return (
     // Settings can make a preview wider than the messages; it stays centered on them, inside the chat.
-    <div className="relative start-1/2 w-[max(100%,min(var(--preview-width,0px),100cqw-2.5rem))] -translate-x-1/2 rtl:translate-x-1/2">
+    <div data-find-entry={itemId} className="relative start-1/2 w-[max(100%,min(var(--preview-width,0px),100cqw-2.5rem))] -translate-x-1/2 rtl:translate-x-1/2">
       {state.kind === "html" ? (
         <VisualPage page={state} {...selection} />
       ) : (

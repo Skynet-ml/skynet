@@ -945,12 +945,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // The accounts load below from the chat of this hook, so its events read them through a ref.
   const accountRowsRef = React.useRef<typeof chatAccounts.data>(null);
   const mcpDraft = React.useRef<McpOverrides>({});
+  const rollsBackRef = React.useRef<boolean | undefined>(undefined);
   const agent = useGeneralistAgent({
     wizardState: effectiveWizard,
     trustMode: modePending ? "supervised" : effectiveChatMode(savedMode, autoReview),
     workspace: setupChat ? null : newChatWorkspace,
     environmentId: setupChat ? null : environment.draft,
     mcpServers: mcpDraft,
+    rollsBack: rollsBackRef,
     onToolEnd: handleToolEnd,
     onConversationMeta: handleConversationMeta,
     onAfterWake: noteMissedReply,
@@ -1431,6 +1433,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A new chat starts on the side picked in the header.
   const { web } = useResourceMode();
   const webChat = agentConversationId !== null ? isHostedConversation(agentConversationId) : web;
+  // The text of a drawn page is in its own frame, so only the engine can look for it.
+  const findEntries = React.useMemo(
+    () =>
+      agentConversationId && !webChat && isLocalMode()
+        ? (query: string) => engineCall<readonly string[]>("threads", "find", agentConversationId, query)
+        : undefined,
+    [agentConversationId, webChat],
+  );
   const rowWorkspace =
     agentConversationId === null
       ? undefined
@@ -2564,6 +2574,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ? engineAccountId(cliProvider, cliAccount?.current?.id)
       : null;
   const { rows: engineRows } = useEngineAccounts("");
+  const rollsBack = engineRows.find((row) => row.account === engineAccount)?.rollsBack;
+  React.useLayoutEffect(() => {
+    rollsBackRef.current = rollsBack;
+  }, [rollsBack]);
   // Only an agent of the ACP protocol asks for a page, and only while it works.
   const askingAccount = useLiveEngineAccount(
     streaming && engineAccount?.startsWith("acp-") ? engineAccount : null,
@@ -2873,7 +2887,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ),
   );
   const answeredAt = React.useCallback((index: number) => answered[index] ?? null, [answered]);
-  const rollbackBlocked = rollbackRefused(cliCaps);
+  const rollbackBlocked = rollbackRefused(cliCaps, rollsBack);
 
   // A script with a card in it stands apart with that card, so the group cannot fold it away.
   const isStepCall = React.useCallback(
@@ -3842,6 +3856,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                           cliAccountText={cliAccountText}
                           key={chatView.key}
                           find
+                          findEntries={findEntries}
                           onCite={citeText}
                           onAskSide={sideChats ? askSideAbout : undefined}
                           messages={agent.messages}

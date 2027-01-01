@@ -104,6 +104,7 @@ _CALLS = {
         "list",
         "get",
         "loadEarlier",
+        "find",
         "rename",
         "regenerateTitle",
         "setArchived",

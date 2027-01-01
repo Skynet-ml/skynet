@@ -301,7 +301,10 @@ export interface ThreadsApi {
   watch(onChange: (chats: readonly ChatSummary[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   create(input: CreateChatInput): Promise<ChatSummary>;
   get(chatId: string): Promise<ChatSnapshot>;
+  /** Adds at least one older message, unless the chat has no more. */
   loadEarlier(chatId: string): Promise<ChatSnapshot>;
+  /** The ids of the messages and tool calls of a chat that hold `query`, also inside the pages that the agent drew. */
+  find(chatId: string, query: string): Promise<readonly string[]>;
   rename(chatId: string, title: string): Promise<void>;
   /** Lets a CLI write the title again, and gives the title that the chat then has. */
   regenerateTitle(chatId: string): Promise<string>;
@@ -1173,6 +1176,8 @@ export interface AccountInfo {
   readonly canSignOut: boolean;
   /** Whether it can look through a folder before it writes. A review guide needs this. */
   readonly readsFolder: boolean;
+  /** Whether a chat of it can go back to an earlier message. An edit of a sent message needs this. */
+  readonly rollsBack: boolean;
   /** The user's own color for the account, as `#rrggbb`. */
   readonly color: string | null;
   /** A mark that T3 gives the CLI, such as "Early Access". */

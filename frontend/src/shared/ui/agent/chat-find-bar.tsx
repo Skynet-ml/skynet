@@ -21,10 +21,14 @@ const SETTLE_MS = 350;
 const ALL = "chat-find";
 const CURRENT = "chat-find-current";
 const PAINT = `::highlight(${ALL}) { background-color: rgba(160, 120, 70, 0.28); }
-::highlight(${CURRENT}) { background-color: rgba(160, 120, 70, 0.7); }`;
+::highlight(${CURRENT}) { background-color: rgba(160, 120, 70, 0.7); }
+[data-find-current] { outline: 2px solid rgba(160, 120, 70, 0.7); outline-offset: 2px; }`;
 // The rows of folded work that hold the query: a group's header, then a step's own result.
 const FOLDED = `[data-find-group] > div > button[aria-expanded="false"],
 [data-find-step] button[aria-expanded="false"]:not([aria-haspopup])`;
+
+/** Gives the ids of the `data-find-entry` boxes whose page holds the query: this window cannot read inside them. */
+export type FindEntries = (query: string) => Promise<readonly string[]>;
 
 function paint(name: string, ranges: Range[]) {
   if (typeof Highlight === "undefined" || !CSS.highlights) return;
@@ -32,12 +36,33 @@ function paint(name: string, ranges: Range[]) {
   else CSS.highlights.delete(name);
 }
 
+/** The drawn page that a range selects. A range over text has none. */
+const pageOf = (range: Range | null) => {
+  const node = range?.startContainer.childNodes[range.startOffset];
+  return node instanceof HTMLElement && node.dataset.findEntry !== undefined ? node : null;
+};
+
+/** The ranges of the query in reading order: the text of the chat, and the drawn pages that hold it. */
+function placesOf(chat: HTMLElement, query: string, entries: readonly string[]): Range[] {
+  const texts = findRanges(chat, query);
+  const pages = [...chat.querySelectorAll<HTMLElement>("[data-find-entry]")].flatMap((page) => {
+    if (!entries.includes(page.dataset.findEntry!)) return [];
+    const range = document.createRange();
+    range.selectNode(page);
+    return range;
+  });
+  if (!pages.length) return texts;
+  return [...texts, ...pages].sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
+}
+
 /** Cmd+F (Ctrl+F) over the chat drawn around `marker`. */
 export function ChatFind({
   marker,
   onQuery,
+  findEntries,
 }: {
   marker: React.RefObject<HTMLElement | null>;
+  findEntries?: FindEntries;
   /** Gets the text to look for, so that folded work that holds it can open. */
   onQuery: (query: string) => void;
 }) {
@@ -77,7 +102,7 @@ export function ChatFind({
   };
   return at?.box.parentElement
     ? createPortal(
-        <FindBar {...at} opened={opened} onQuery={onQuery} onClose={close} />,
+        <FindBar {...at} opened={opened} onQuery={onQuery} findEntries={findEntries} onClose={close} />,
         at.box.parentElement,
       )
     : null;
@@ -88,6 +113,7 @@ function FindBar({
   box,
   opened,
   onQuery,
+  findEntries,
   onClose,
 }: {
   chat: HTMLElement;
@@ -95,6 +121,7 @@ function FindBar({
   /** Grows each time the user presses the keys. */
   opened: number;
   onQuery: (query: string) => void;
+  findEntries?: FindEntries;
   onClose: () => void;
 }) {
   const [typed, setTyped] = React.useState("");
@@ -120,7 +147,9 @@ function FindBar({
   const choose = React.useCallback(
     (index: number, scroll: boolean) => {
       const range = found.current[index] ?? null;
+      pageOf(current.current)?.removeAttribute("data-find-current");
       current.current = range;
+      pageOf(range)?.setAttribute("data-find-current", "");
       paint(CURRENT, range ? [range] : []);
       setPlace({ index, total: found.current.length });
       if (!range || !scroll) return;
@@ -136,9 +165,11 @@ function FindBar({
   );
 
   React.useEffect(() => {
+    pageOf(current.current)?.removeAttribute("data-find-current");
     current.current = null;
     clearTimeout(settle.current);
     onQuery(query);
+    let entries: readonly string[] = [];
     const rows = unfolded.current;
     const scan = () => {
       for (const row of query ? chat.querySelectorAll<HTMLElement>(FOLDED) : [])
@@ -146,7 +177,7 @@ function FindBar({
           rows.add(row);
           row.click();
         }
-      const ranges = findRanges(chat, query);
+      const ranges = placesOf(chat, query, entries);
       found.current = ranges;
       paint(ALL, ranges);
       const last = current.current;
@@ -163,6 +194,16 @@ function FindBar({
     };
     scan();
     if (!query) return;
+    let asked = true;
+    if (query.trim().length > 1)
+      findEntries?.(query).then(
+        (ids) => {
+          if (!asked || !ids.length) return;
+          entries = ids;
+          scan();
+        },
+        () => undefined, // The places in the text of the chat stay.
+      );
     let timer: ReturnType<typeof setTimeout> | undefined;
     // Folded work that opens, and a reply that streams, bring new text.
     const observer = new MutationObserver(() => {
@@ -178,10 +219,11 @@ function FindBar({
       attributeFilter: ["data-find-group", "data-find-step"],
     });
     return () => {
+      asked = false;
       observer.disconnect();
       clearTimeout(timer);
     };
-  }, [query, chat, box, onQuery, choose]);
+  }, [query, chat, box, onQuery, findEntries, choose]);
 
   React.useEffect(() => {
     const rows = unfolded.current;
@@ -189,6 +231,7 @@ function FindBar({
       clearTimeout(settle.current);
       paint(ALL, []);
       paint(CURRENT, []);
+      pageOf(current.current)?.removeAttribute("data-find-current");
       for (const row of rows)
         if (row.isConnected && row.getAttribute("aria-expanded") === "true") row.click();
       rows.clear();

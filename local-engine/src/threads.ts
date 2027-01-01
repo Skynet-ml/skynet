@@ -144,10 +144,19 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     }
   }
 
-  async function open(chatId: string, pages: number): Promise<ChatSnapshot> {
+  async function open(chatId: string, pages: number, older = false): Promise<ChatSnapshot> {
     let state = await readState(chatId);
     for (let page = 0; page < pages && state.historyCursor !== null; page++) {
       state = await addEarlierPage(connection, state);
+    }
+    if (older) {
+      // One long turn fills several pages, and a page with only its steps adds no message.
+      const count = () => toMessages(state.projection, new FrameBuilder()).length;
+      const before = count();
+      do {
+        state = await addEarlierPage(connection, state);
+        pages += 1;
+      } while (state.historyCursor !== null && count() <= before);
     }
     loadedPages.set(chatId, pages);
     const builder = new FrameBuilder();
@@ -276,7 +285,26 @@ export function createThreads(context: Context, mcp: McpApi, pending?: PendingIm
     },
 
     get: (chatId) => open(chatId, 0),
-    loadEarlier: (chatId) => open(chatId, (loadedPages.get(chatId) ?? 0) + 1),
+    loadEarlier: (chatId) => open(chatId, loadedPages.get(chatId) ?? 0, true),
+
+    async find(chatId, query) {
+      await requireChat(chatId);
+      const text = query.trim().slice(0, 200).trim();
+      if (!text) return [];
+      const entries = new Map<number, { entryId: string; end: number }>();
+      let index = 0;
+      let total = 1;
+      // T3 names the places around one match, so each call asks for the first match that has no place yet.
+      while (index < total) {
+        const result = await connection.call(ORCHESTRATION.searchThread, { threadId: id<never>(chatId), query: text, index });
+        total = result.totalMatches;
+        for (const { entryId, startIndex, count } of result.navigation ?? []) entries.set(startIndex, { entryId, end: startIndex + count });
+        const from = index;
+        for (let entry = entries.get(index); entry && entry.end > index; entry = entries.get(index)) index = entry.end;
+        if (index === from) break; // The chat changed during the search.
+      }
+      return [...new Set([...entries.values()].map(({ entryId }) => entryId))];
+    },
 
     async rename(chatId, title) {
       await requireChat(chatId);
