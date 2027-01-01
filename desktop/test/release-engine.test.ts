@@ -68,6 +68,38 @@ it.runIf(process.platform === "darwin").each(notAccepted)("release-mac.mjs stops
   expect(ran.stdout).toBe("");
 });
 
+it.runIf(process.platform === "darwin")("release-mac.mjs builds the web app again, and stops when it cannot read the released version", () => {
+  const ready = { ...engineSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "1" };
+  const fake = (name: string, body: string) => fs.writeFileSync(path.join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake("npm", 'echo "npm $2 rebuild=$SKYNET_DESKTOP_REBUILD_FRONTEND"; [ "$2" = build ]');
+  const denied = releaseMac(ready);
+  expect(denied.status).toBe(1);
+  expect(denied.stderr).toContain("cannot read the released version");
+  expect(denied.stdout).toBe("");
+  fake("aws", 'echo "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 1');
+  const first = releaseMac(ready);
+  expect(first.stdout).toContain("npm build rebuild=\nnpm bundle:stack rebuild=1\n");
+});
+
+it("gives the Apple secrets only to the step that signs, which runs no npm script", () => {
+  const [before, sign] = job("mac").split("- name: Package and sign\n");
+  expect(before).not.toContain("secrets.");
+  expect(sign).toContain("secrets.CSC_LINK");
+  expect(sign).not.toMatch(/\bnpm\b/);
+});
+
+it.runIf(process.platform !== "win32").each([["mac", "image.tar"], ["windows", "amd64/image.tar"], ["linux", "amd64/image.tar"]])("the job %s takes only the sandbox image that the image job made", (name, file) => {
+  // A Mac has shasum, and not each Mac has sha256sum.
+  const check = step(job(name), "Check the sandbox image").replace("sha256sum -c", "shasum -a 256 -c");
+  const image = path.join(root, "sandbox-image", file);
+  fs.mkdirSync(path.dirname(image), { recursive: true });
+  fs.writeFileSync(image, "image");
+  const status = (IMAGE_SHA256: string) => spawnSync("bash", ["-e", "-c", check], { cwd: root, env: env({ RUNNER_TEMP: root, IMAGE_SHA256 }) }).status;
+  expect(status(createHash("sha256").update("image").digest("hex"))).toBe(0);
+  expect(status("0".repeat(64))).not.toBe(0);
+  expect(status("")).not.toBe(0);
+});
+
 it.runIf(process.platform !== "win32").each([bundleSet, { ...bundleSet, SKYNET_CURSOR_SDK_LICENCE_ACCEPTED: "0" }] as Record<string, string>[])("the Mac job stops until a person accepts the Cursor licence: %j", (more) => {
   const ran = macJob(more);
   expect(ran.status).toBe(1);
@@ -232,7 +264,7 @@ it.runIf(process.platform !== "win32")("the Windows app gets the Linux chat engi
   const { t3Commit, nodeVersion } = readPin();
   fs.writeFileSync(path.join(engine, "engine.json"), JSON.stringify({ t3Commit, nodeVersion, target: "linux" }));
   const pack = step(job("wsl-engine"), "Pack the chat engine for WSL");
-  expect(spawnSync("bash", ["-e", "-c", pack], { cwd: root, env: env({ RUNNER_TEMP: root, GITHUB_WORKSPACE: root }) }).status).toBe(0);
+  expect(spawnSync("bash", ["-e", "-c", pack], { cwd: root, env: env({ RUNNER_TEMP: root, GITHUB_WORKSPACE: root, GITHUB_OUTPUT: path.join(root, "output") }) }).status).toBe(0);
 
   const out = path.join(root, "wsl");
   useWslEngine(path.join(root, "wsl-engine"), out);

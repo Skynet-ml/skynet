@@ -34,6 +34,7 @@ jobs:
     outputs:
       reference: ${{ steps.image.outputs.reference }}
       digest: ${{ steps.image.outputs.digest }}
+      sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -46,8 +47,11 @@ jobs:
         run: |
           node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image"
           info="$RUNNER_TEMP/sandbox-image/image.json"
-          echo "reference=$(jq -r .reference "$info")" >> "$GITHUB_OUTPUT"
-          echo "digest=$(jq -r .digest "$info")" >> "$GITHUB_OUTPUT"
+          {
+            echo "reference=$(jq -r .reference "$info")"
+            echo "digest=$(jq -r .digest "$info")"
+            echo "sha256=$(sha256sum < "$RUNNER_TEMP/sandbox-image/image.tar" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
           { echo "### Sandbox image"; echo; echo '```json'; cat "$info"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
@@ -162,6 +166,8 @@ jobs:
     name: desktop · amd64 sandbox image
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      sha256: ${{ steps.image.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -169,7 +175,10 @@ jobs:
           node-version: "22"
       - uses: docker/setup-buildx-action@v3
       - name: Build the image tar
-        run: node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+        id: image
+        run: |
+          node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+          echo "sha256=$(sha256sum < "$RUNNER_TEMP/sandbox-image/amd64/image.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: sandbox-image-amd64
@@ -187,6 +196,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -203,11 +214,13 @@ jobs:
         working-directory: desktop
         run: npm run bundle:engine
       - name: Pack the chat engine for WSL
+        id: pack
         run: |
           mkdir "$RUNNER_TEMP/wsl-engine"
           cd "$RUNNER_TEMP/wsl-engine"
           tar -czf wsl-runtime.tar.gz -C "$GITHUB_WORKSPACE/desktop/stage" engine
           shasum -a 256 wsl-runtime.tar.gz | cut -d' ' -f1 > wsl-runtime.tar.gz.sha256
+          echo "sha256=$(cat wsl-runtime.tar.gz.sha256)" >> "$GITHUB_OUTPUT"
           cp "$GITHUB_WORKSPACE/desktop/stage/engine/engine.json" .
       - uses: actions/upload-artifact@v4
         with:
@@ -282,11 +295,26 @@ jobs:
         with:
           name: sandbox-image-amd64
           path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        shell: bash
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256  amd64/image.tar" | sha256sum -c -
       - uses: actions/download-artifact@v4
         if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
         with:
           name: wsl-engine
           path: ${{ runner.temp }}/wsl-engine
+      - name: Check the chat engine for WSL
+        if: env.SKYNET_CURSOR_SDK_LICENCE_ACCEPTED == '1'
+        shell: bash
+        env:
+          ENGINE_SHA256: ${{ needs.wsl-engine.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/wsl-engine"
+          echo "$ENGINE_SHA256  wsl-runtime.tar.gz" | sha256sum -c -
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
@@ -417,6 +445,12 @@ jobs:
         with:
           name: sandbox-image-amd64
           path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image-amd64.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256  amd64/image.tar" | sha256sum -c -
       - name: Set the version from the tag
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         working-directory: desktop
@@ -607,6 +641,12 @@ jobs:
         with:
           name: sandbox-image
           path: ${{ runner.temp }}/sandbox-image
+      - name: Check the sandbox image
+        env:
+          IMAGE_SHA256: ${{ needs.sandbox-image.outputs.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP/sandbox-image"
+          echo "$IMAGE_SHA256  image.tar" | shasum -a 256 -c -
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -639,12 +679,6 @@ jobs:
       - name: Build
         working-directory: desktop
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Developer ID certificate (.p12, base64) for electron-builder; notarization rejects ad-hoc signatures.
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: |
           # A release must not ship without the chat engine.
@@ -657,16 +691,27 @@ jobs:
             echo "::error::The chat engine contains @cursor/sdk. After a person accepts its licence, set SKYNET_CURSOR_SDK_LICENCE_ACCEPTED=1 (local-engine/docs/PACKAGING.md)."
             exit 1
           fi
+          npm run build && npm run bundle:stack
+      # The secrets are only here: the npm scripts of the build step cannot read them.
+      - name: Package and sign
+        working-directory: desktop
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Developer ID certificate (.p12, base64) for electron-builder; notarization rejects ad-hoc signatures.
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
           # Notarization turns on only when the Apple secrets and a Developer ID
           # certificate exist. Without them the release stays ad-hoc signed.
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$CSC_LINK" ]; then
-            npm run build && npm run bundle:stack
             npx electron-builder --mac --publish never "-c.mac.identity=$APPLE_TEAM_ID" -c.mac.notarize=true
           else
             # A missing secret becomes an empty CSC_LINK variable, and
             # electron-builder treats an explicitly empty CSC_LINK as a
             # certificate path. Remove both variables for the ad-hoc path.
-            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac
+            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac --publish never
           fi
       - name: Take the digests of the Mac files
         id: digests
