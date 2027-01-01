@@ -249,6 +249,73 @@ test("a step shows a long output and the live output of a command when the guest
   assert.equal(outputs(), 0);
 });
 
+test("a break of the tunnel does not stop the live output of an open step", { timeout: 30_000 }, async () => {
+  const base = snapshot.item.projection.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const { text: _text, attachments: _attachments, streaming: _streaming, ...shared } = base.item as Record<string, unknown>;
+  const live = { ...base, item: { ...shared, id: "live", type: "command_execution", input: "make", status: "running" } };
+  const rows = (...items: ReadonlyArray<unknown>) => ({ ...snapshot, item: { ...snapshot.item, projection: { ...snapshot.item.projection, visibleTurnItems: items } } });
+  let status = 502;
+  const page = openPage("guest", "https://host.invalid/guest?share=s1", () => new Response(null, { status }));
+  const waits: Array<() => void> = [];
+  const real = page.window.setTimeout.bind(page.window);
+  page.window.setTimeout = (run: () => void, ms: number) => (ms === 3_000 ? waits.push(run) : real(run, ms));
+  page.emit(view());
+  page.emit(rows(live));
+  const step = page.document.querySelector("details.step");
+  const toggle = async (open: boolean) => { step.open = open; await page.settle(); };
+  const outputs = () => page.sources.filter(({ url }) => url.includes("command-output"));
+  const breaks = async () => {
+    const source = outputs().at(-1)!;
+    source.readyState = 2;
+    source.listeners.get("error")!({});
+    await page.settle();
+  };
+  const wait = () => { for (const run of waits.splice(0)) run(); };
+  const frame = (kind: string, text: string) => outputs().at(-1)!.listeners.get("message")!({ data: JSON.stringify({ kind, text, truncated: false, running: true }) });
+
+  await toggle(true);
+  frame("replace", "one ");
+  for (const answer of [502, 204]) {
+    status = answer;
+    const before = outputs().length;
+    await breaks();
+    wait();
+    assert.equal(outputs().length, before + 1, `connects again after ${answer}`);
+    assert.match(step.textContent, /one /, "the last output stays until the new one is there");
+  }
+  frame("replace", "one two");
+  assert.match(step.textContent, /\$ make\none two$/);
+
+  // A lost connection that the browser opens again by itself needs no second one.
+  outputs().at(-1)!.listeners.get("error")!({});
+  await page.settle();
+  assert.equal(waits.length, 0);
+
+  // The step closes and opens during the wait: one stream.
+  await breaks();
+  await toggle(false);
+  await toggle(true);
+  let count = outputs().length;
+  wait();
+  assert.equal(outputs().length, count);
+
+  // T3 refuses the guest.
+  status = 403;
+  await breaks();
+  assert.equal(waits.length, 0);
+
+  // The row leaves during the wait.
+  status = 204;
+  await toggle(false);
+  await toggle(true);
+  await breaks();
+  assert.equal(waits.length, 1);
+  count = outputs().length;
+  page.sources[0]!.listeners.get("message")!({ data: JSON.stringify(encode(rows())) });
+  wait();
+  assert.equal(outputs().length, count);
+});
+
 test("pictures and links with spaces, brackets and encoded characters keep their full address", { timeout: 30_000 }, () => {
   const base = snapshot.item.projection.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
   const shown = (text: string) => {

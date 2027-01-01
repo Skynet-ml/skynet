@@ -48,6 +48,10 @@ async function joined(): Promise<boolean | null> {
   return status === null || status >= 500 || status === 429 ? null : status < 400;
 }
 
+const later = async (connect: () => void): Promise<void> => {
+  if ((await joined()) !== false) setTimeout(connect, RETRY_MS);
+};
+
 function askName(secret: string): void {
   const name = el("input", { id: "name", maxLength: GUEST_NAME_MAX_LENGTH, autocomplete: "name", required: true });
   const button = el("button", { type: "submit" }, texts("guest_page.join"));
@@ -142,7 +146,7 @@ function follow(): void {
     const first = !list.isConnected;
     if (first) show(...page);
     drawHeader();
-    const context: RowContext = { shareId, texts };
+    const context: RowContext = { shareId, texts, later };
     const items = state.projection.visibleTurnItems.map(({ item }) => item);
     const kept = new Set<string>(items.map((item) => item.id));
     for (const [id, { node }] of rows) {

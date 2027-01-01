@@ -8,7 +8,12 @@ import {
 } from "./t3.ts";
 import type { Texts } from "./texts.ts";
 
-export interface RowContext { readonly shareId: string; readonly texts: Texts }
+export interface RowContext {
+  readonly shareId: string;
+  readonly texts: Texts;
+  /** Calls back when a closed stream can connect again. It never does after a refusal of T3. */
+  readonly later: (connect: () => void) => void;
+}
 type File = { readonly id: string; readonly name: string; readonly mimeType: string };
 
 const query = (shareId: string, name: string, value: string) => `?${GUEST_SHARE_PARAM}=${encodeURIComponent(shareId)}&${name}=${encodeURIComponent(value)}`;
@@ -112,16 +117,15 @@ function longStep(itemId: string, head: ReadonlyArray<Node | string | undefined>
 export const drop = (node: HTMLElement | null | undefined) => node?.dispatchEvent(new Event("drop"));
 
 /** A command that still runs: its output comes live while the guest holds the step open. */
-function liveStep(item: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>, head: ReadonlyArray<Node | string | undefined>, { shareId }: RowContext): HTMLElement {
+function liveStep(item: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>, head: ReadonlyArray<Node | string | undefined>, { shareId, later }: RowContext): HTMLElement {
   const text = el("pre", { dir: "auto" }, `$ ${item.input}\n`);
   const details = el("details", { className: "step" }, el("summary", {}, ...head), text);
   let source: EventSource | null = null;
-  details.addEventListener("drop", () => source?.close());
-  details.addEventListener("toggle", () => {
+  const close = () => {
     source?.close();
     source = null;
-    // The event comes late, so the row can be gone.
-    if (!details.open || !details.isConnected) return;
+  };
+  const connect = () => {
     const stream = (source = new EventSource(GUEST_COMMAND_OUTPUT_ROUTE + query(shareId, "item", item.id)));
     let output = "";
     stream.addEventListener("message", (message) => {
@@ -131,6 +135,16 @@ function liveStep(item: Extract<OrchestrationV2TurnItem, { type: "command_execut
       output = frame.kind === "append" ? output + frame.text : frame.text;
       text.textContent = `$ ${item.input}\n${output}`;
     });
+    stream.addEventListener("error", () => {
+      // As for the stream of the page: the browser connects again alone, but not after an error page of the tunnel.
+      if (stream.readyState === EventSource.CLOSED) later(() => { if (source === stream) connect(); });
+    });
+  };
+  details.addEventListener("drop", close);
+  details.addEventListener("toggle", () => {
+    close();
+    // The event comes late, so the row can be gone.
+    if (details.open && details.isConnected) connect();
   });
   return details;
 }
