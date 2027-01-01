@@ -269,7 +269,7 @@ export function DiagnosticsPanel({
             <UsageHistory samples={data.samples} />
             {data.heavy.length > 0 && (
               <div className="space-y-2">
-                <h3 className="text-sm font-medium">{msg("diagnostics.heavy")}</h3>
+                <h3 className="text-sm! font-medium!">{msg("diagnostics.heavy")}</h3>
                 <HeavyTable processes={data.heavy} />
               </div>
             )}

@@ -171,29 +171,29 @@ const show = (login: object, answers: Parameters<typeof mount>[1] = {}, host = G
     answers,
   );
 };
-const FIELD = msg("host_login.field_token");
+const tokenField = () => msg("host_login.field_token");
 
 void test("a token goes to the engine for its own host, and leaves the page", async () => {
   await show({ fields: [], perHost: PER_HOST, app: null });
   assert.equal(named(msg("host_login.app_sign_in")), undefined, "no app is registered");
   await write(msg("host_login.host"), "https://Git.Example.test/login");
   assert.equal((named(msg("host_login.new_token")) as HTMLAnchorElement).href, "https://git.example.test/settings/tokens");
-  await write(FIELD, " made-up-token ");
-  assert.equal(field(FIELD)?.type, "password");
-  await click(formatMsg("host_login.save", { name: FIELD }));
+  await write(tokenField(), " made-up-token ");
+  assert.equal(field(tokenField())?.type, "password");
+  await click(formatMsg("host_login.save", { name: tokenField() }));
   assert.deepEqual(of("sourceControl/saveLogin"), [[{ kind: "github", field: "git.example.test", value: "made-up-token" }]]);
   assert.equal(saves, 1);
-  assert.equal(field(FIELD)?.value, "");
+  assert.equal(field(tokenField())?.value, "");
   assert.equal(document.body.innerHTML.includes("made-up-token"), false);
 });
 
 void test("a refused token stays in its field and the raw text does not show", async () => {
   await show({ fields: [], perHost: PER_HOST, app: null }, { "sourceControl/saveLogin": () => new Refusal("invalid") });
-  await write(FIELD, "made-up-token");
-  await click(formatMsg("host_login.save", { name: FIELD }));
+  await write(tokenField(), "made-up-token");
+  await click(formatMsg("host_login.save", { name: tokenField() }));
   assert.ok(page().includes(msg("host_login.invalid")), page());
   assert.doesNotMatch(page(), /raw engine text/);
-  assert.equal(field(FIELD)?.value, "made-up-token");
+  assert.equal(field(tokenField())?.value, "made-up-token");
   assert.equal(saves, 0);
 });
 
@@ -206,7 +206,7 @@ void test("a saved token can go away, and a token can stay in a secret source", 
   assert.deepEqual(of("sourceControl/saveLogin"), [[{ kind: "github", field: "github.com", value: null }]]);
   await click(msg("secret_sources.from_source"));
   await write(msg("secret_sources.reference"), "op://vault/git/token");
-  await click(formatMsg("host_login.save", { name: FIELD }));
+  await click(formatMsg("host_login.save", { name: tokenField() }));
   assert.deepEqual(of("sourceControl/saveLogin").at(-1), [
     { kind: "github", field: "github.com", value: { provider: "s1", reference: "op://vault/git/token" } },
   ]);

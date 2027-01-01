@@ -133,7 +133,7 @@ function PlaceSection({
   return (
     <section className="flex flex-col gap-3" aria-label={linked?.name}>
       {linked && (
-        <h3 dir="auto" className="truncate text-xs font-medium text-muted-foreground">
+        <h3 dir="auto" className="truncate text-xs! font-medium! text-muted-foreground">
           {linked.name}
         </h3>
       )}

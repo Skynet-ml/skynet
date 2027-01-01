@@ -2339,7 +2339,7 @@ export interface FilesApi {
   list(chatId: string, directory?: string): Promise<FileEntries>;
   find(chatId: string, query: string): Promise<FileEntries>;
   /** The files that Git ignores with `query` in the path. T3 leaves out a folder that is ignored as a whole. */
-  listIgnored(chatId: string, query: string): Promise<{ readonly paths: ReadonlyArray<string>; readonly truncated: boolean }>;
+  listIgnored(chatId: string, query: string): Promise<{ readonly paths: readonly string[]; readonly truncated: boolean }>;
   /** `regexError`: the pattern is wrong, so T3 searched for the plain text. */
   searchText(chatId: string, input: { readonly query: string; readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly regex?: boolean }): Promise<{
     readonly matches: ReadonlyArray<{ readonly path: string; readonly line: number; readonly text: string; readonly ranges: ReadonlyArray<{ readonly start: number; readonly end: number }> }>;

@@ -92,13 +92,13 @@ export function GuestLinkPanel({ chatId }: { chatId: string }) {
     <div className="flex min-h-0 flex-col divide-y divide-border/40 overflow-y-auto">
       <section className="flex min-w-0 flex-col gap-3 px-4 py-4 sm:px-6">
         <div className="flex flex-col gap-0.5">
-          <h3 className="text-sm font-medium">{msg("guest_link.title")}</h3>
+          <h3 className="text-sm! font-medium!">{msg("guest_link.title")}</h3>
           <p className="text-xs text-pretty text-muted-foreground">{msg("guest_link.body")}</p>
         </div>
         <LiveLink chatId={chatId} />
       </section>
       <section className="flex flex-col gap-0.5 px-4 py-4 sm:px-6">
-        <h3 className="text-sm font-medium">{msg("guest_link.copy_title")}</h3>
+        <h3 className="text-sm! font-medium!">{msg("guest_link.copy_title")}</h3>
         <p className="text-xs text-pretty text-muted-foreground">{msg("guest_link.copy_body")}</p>
       </section>
     </div>

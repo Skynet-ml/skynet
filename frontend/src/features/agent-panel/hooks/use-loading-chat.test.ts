@@ -320,7 +320,7 @@ test("while a picked chat loads, the bar has no chip or menu that changes the ch
       startingDraft: null,
     };
     for (const part of parts) context[part] = part;
-    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists", "draftId", "addingSecret", "setAddingSecret", "openedDevice", "startedThere"];
+    const free = ["forkPlaceQuestion", "worktreeQuestion", "worktreeSetup", "refreshWorktrees", "savedChat", "emptyChatWorktrees", "shownWorkspace", "changeWorkspace", "webChat", "agentConversationId", "modelMenuRef", "pickModel", "keyModels", "cliProvider", "cliAccount", "cliAccountsFailed", "modelMenuLists", "draftId", "addingSecret", "setAddingSecret", "openedDevice", "startedThere", "storeSecret"];
     for (const name of free) context[name] = undefined;
     const node = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
     const names: unknown[] = [];
