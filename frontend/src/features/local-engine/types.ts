@@ -3936,8 +3936,11 @@ export interface HandoffApi {
 /** `reason` of an error of `movedChat.watch`. */
 export type MovedChatProblem = "offline" | "not_linked" | "gone" | "old_app";
 
-/** `reason` of an error about a chat on a linked computer. */
-export type LinkedChatProblem = MovedChatProblem | "needs_full_access" | "no_computer";
+/**
+ * `reason` of an error about a chat on a linked computer. `import_unfinished`: the chat can still have the full access that
+ * its import gives it. `no_project` and `no_worktree`: that computer does not have the folder that a task names.
+ */
+export type LinkedChatProblem = MovedChatProblem | "needs_full_access" | "no_computer" | "import_unfinished" | "no_project" | "no_worktree";
 
 /** `reason` of an error of `openPort`. `tunnel_off`: that computer does not let others open its servers. */
 export type OpenPortProblem = LinkedChatProblem | "tunnel_off" | "no_port" | "closed";

@@ -152,9 +152,19 @@ class LinkedEngines {
     if (stateFolder === undefined || !existsSync(stateFolder)) return false;
     if (!readdirSync(stateFolder).some((name) => name.startsWith(IMPORTS) && name.endsWith(".json"))) return false;
     const { links } = await this.#here.call(WS_METHODS.peerLinksList, {});
-    const waiting = links.filter((link) => this.hasUnfinishedImport(link.environmentId));
-    await Promise.allSettled(waiting.map(async ({ environmentId }) => (await this.open(environmentId)).pending?.retry()));
-    return waiting.some(({ environmentId }) => this.hasUnfinishedImport(environmentId));
+    // For another link only a new one helps, and a new link calls `recover`.
+    const waiting = links.filter(({ environmentId, access, status }) => access === "full-access" && status !== "expired" && this.hasUnfinishedImport(environmentId));
+    const again = await Promise.all(
+      waiting.map(async ({ environmentId }) => {
+        try {
+          (await this.open(environmentId)).pending?.retry();
+        } catch (error) {
+          if (error instanceof LocalChatError && (error.reason === "not_linked" || error.reason === "needs_full_access")) return false;
+        }
+        return this.hasUnfinishedImport(environmentId);
+      }),
+    );
+    return again.includes(true);
   }
 
   /** Call it before a link ends, because nothing here can change those chats afterwards. The record stays when it fails. */

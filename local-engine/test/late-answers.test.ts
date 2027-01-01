@@ -81,7 +81,7 @@ test("an unfinished import is tried again only while its computer is linked, and
   answer = () => old.promise;
   engines.recover();
   await settle();
-  answer = () => ({ links: [{ environmentId: "gone" }] });
+  answer = () => ({ links: [{ environmentId: "gone", status: "unreachable", access: "full-access" }] });
   engines.recover();
   old.resolve({ links: [] });
   await settle();
@@ -89,6 +89,18 @@ test("an unfinished import is tried again only while its computer is linked, and
   assert.ok(seen > 2, "the new link is looked at");
   await tick();
   assert.ok(lists() > seen, "a linked computer that does not answer is tried again");
+
+  // Only a new link helps these two, and a new link starts the recovery by itself.
+  for (const dead of [{ status: "expired", access: "full-access" }, { status: "reachable", access: "auto" }]) {
+    answer = () => ({ links: [{ environmentId: "gone", ...dead }] });
+    await tick();
+    const last = calls.length;
+    await tick();
+    await tick();
+    assert.equal(calls.length, last, `no request repeats for ${JSON.stringify(dead)}`);
+    engines.recover();
+    await settle();
+  }
 });
 
 test("a moved chat keeps the newest text when an older read ends last", async () => {

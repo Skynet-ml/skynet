@@ -107,7 +107,7 @@ export class PendingImports {
     await this.#context.shell.ready();
     if (!this.#isUnsafe(chatId)) return;
     this.secure(chatId).catch(() => {});
-    throw new LocalChatError("refused", "The import of this chat is not complete: its permission mode is not confirmed yet. Try again in a moment.");
+    throw new LocalChatError("refused", "The import of this chat is not complete: its permission mode is not confirmed yet. Try again in a moment.", { reason: "import_unfinished" });
   }
 
   /** The same turns API, but no turn starts in an unsafe chat and nobody changes its mode. */

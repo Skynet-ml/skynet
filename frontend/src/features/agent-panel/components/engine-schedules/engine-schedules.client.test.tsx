@@ -186,6 +186,8 @@ const { CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
 const { SchedulesDialog } = await import("../SchedulesDialog");
 const { ScheduleStrip } = await import("../ScheduleStrip");
 const { default: LinkedSchedules } = await import("../../linked-schedules");
+const { linkedProblemText } = await import("@/features/computer-links/linked-chats");
+const { EngineError } = await import("@/features/local-engine");
 
 const text = (key: string) => msg(key as never);
 const roots: Array<() => Promise<void>> = [];
@@ -303,6 +305,17 @@ void it("the tasks of a linked computer change there, and nothing goes to this c
   await click(runButton("a"));
   await until(() => toasts.length === 3, "it says why it did not run");
   assert.equal(toasts[2], msg("computer_links.chats.problem.offline"));
+  linkDown = "import_unfinished";
+  await click(runButton("a"));
+  await until(() => toasts.length === 4, "it says that the import is not finished");
+  assert.match(toasts[3]!, /import of this chat is not finished/);
+});
+
+void it("each reason of a linked computer has its own words", () => {
+  const unknown = linkedProblemText(new EngineError("refused", "raw words"));
+  for (const reason of ["offline", "not_linked", "old_app", "needs_full_access", "import_unfinished", "no_project", "no_worktree"]) {
+    assert.notEqual(linkedProblemText(new EngineError("refused", "raw words", reason)), unknown, reason);
+  }
 });
 
 void it("the editor of a linked computer takes its folders and models from there", async () => {

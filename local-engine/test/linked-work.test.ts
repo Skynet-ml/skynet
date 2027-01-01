@@ -98,9 +98,9 @@ test("a task of a linked computer saves, runs, pauses and goes away there", { ti
     // A wrong folder makes no project there, and nothing of this came to this computer.
     const wrong = join(base, "wrong");
     mkdirSync(wrong);
-    await assert.rejects(tasks.save(env, draft(wrong)), code("invalid"));
-    await assert.rejects(tasks.branches(env, wrong), code("invalid"));
-    await assert.rejects(tasks.save(env, draft(folder, { workspace: { type: "existing_worktree", worktreePath: wrong } })), code("invalid"));
+    await assert.rejects(tasks.save(env, draft(wrong)), { code: "invalid", reason: "no_project" });
+    await assert.rejects(tasks.branches(env, wrong), { code: "invalid", reason: "no_project" });
+    await assert.rejects(tasks.save(env, draft(folder, { workspace: { type: "existing_worktree", worktreePath: wrong } })), { code: "invalid", reason: "no_worktree" });
     assert.deepEqual((await tasks.choices(env)).folders, [folder]);
     await assert.rejects(tasks.remove("", saved.id), code("invalid"));
 
@@ -225,14 +225,14 @@ test("the link drops between the import and the mode change: no turn starts from
     assert.ok(!text.includes(folder) && !text.includes(env));
 
     const chatId = linkedChatId(env, importedId(sessionId));
-    await assert.rejects(here.movedChat.send(chatId, { messageId: "early", text: "no" }), { code: "refused", message: /not confirmed/ });
-    await assert.rejects(here.movedChat.setPermissionMode(chatId, "full-access"), { code: "refused", message: /not confirmed/ });
-    await assert.rejects(here.linkedSchedules.save(env, draft(folder, { chatId, destination: "continue" })), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(here.movedChat.send(chatId, { messageId: "early", text: "no" }), { code: "refused", reason: "import_unfinished", message: /not confirmed/ });
+    await assert.rejects(here.movedChat.setPermissionMode(chatId, "full-access"), { code: "refused", reason: "import_unfinished", message: /not confirmed/ });
+    await assert.rejects(here.linkedSchedules.save(env, draft(folder, { chatId, destination: "continue" })), { code: "refused", reason: "import_unfinished", message: /not confirmed/ });
     // A schedule that the person there made for the chat starts no turn from here either. To turn it off always works.
     const own = await there.schedules.save(draft(folder, { chatId: importedId(sessionId), destination: "continue" }));
-    await assert.rejects(here.linkedSchedules.runNow(env, own.id), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(here.linkedSchedules.runNow(env, own.id), { code: "refused", reason: "import_unfinished", message: /not confirmed/ });
     await here.linkedSchedules.setEnabled(env, own.id, false);
-    await assert.rejects(here.linkedSchedules.setEnabled(env, own.id, true), { code: "refused", message: /not confirmed/ });
+    await assert.rejects(here.linkedSchedules.setEnabled(env, own.id, true), { code: "refused", reason: "import_unfinished", message: /not confirmed/ });
     await here.linkedSchedules.setEnabled(env, paused.id, true);
     broken.repair();
     await until(async () => (await modeThere(there)) === "approval-required", "safe mode");

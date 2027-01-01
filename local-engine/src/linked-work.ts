@@ -45,7 +45,7 @@ const toLinked = (environmentId: string, task: ScheduledTaskInfo): ScheduledTask
 /** A new project can be made only on the computer itself. A wrong path must not make one there. */
 function requireProject({ shell }: LinkedEngine, folder: string): void {
   const projectId = shell.projectIdForFolder(folder);
-  if (projectId === undefined || shell.noProject(projectId)) throw new LocalChatError("invalid", "The linked computer has no project in this folder.");
+  if (projectId === undefined || shell.noProject(projectId)) throw new LocalChatError("invalid", "The linked computer has no project in this folder.", { reason: "no_project" });
 }
 
 export function createLinkedSchedules(context: Context): LinkedSchedulesApi {
@@ -90,7 +90,7 @@ export function createLinkedSchedules(context: Context): LinkedSchedulesApi {
         requireProject(engine, input.folder);
         const { workspace } = input;
         if (workspace.type === "existing_worktree" && !(await createWorktrees(engine).listRefs(input.folder)).some(({ worktreePath }) => worktreePath === workspace.worktreePath))
-          throw new LocalChatError("invalid", "The worktree does not belong to the project of the linked computer.");
+          throw new LocalChatError("invalid", "The worktree does not belong to the project of the linked computer.", { reason: "no_worktree" });
         let chatId: string | null = null;
         if (input.chatId !== null) {
           const linked = readLinkedChatId(input.chatId);

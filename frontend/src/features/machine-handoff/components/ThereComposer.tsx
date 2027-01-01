@@ -42,8 +42,8 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
   const fail = (error: unknown, fallback: string) => {
     const reason = error instanceof EngineError ? error.reason : undefined;
     setProblem(
-      reason === "needs_full_access"
-        ? msg("computer_links.chats.problem.needs_full_access")
+      reason === "needs_full_access" || reason === "import_unfinished"
+        ? msg(`computer_links.chats.problem.${reason}`)
         : PROBLEMS.includes(reason)
           ? msg(`machine_handoff.there.${reason as "offline"}`)
           : fallback,
