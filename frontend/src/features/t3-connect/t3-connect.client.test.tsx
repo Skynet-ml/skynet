@@ -71,6 +71,9 @@ const closeNotice = () => {
   notice = null;
   open?.onClose();
 };
+const { ToastContainer, toast: realToast } = await import("react-toastify");
+/** True when the real package shows the notices. */
+let real = false;
 stub("react", React as unknown as Record<string, unknown>);
 // The package has another file for `import` than for `require`.
 stub(
@@ -80,8 +83,12 @@ stub(
     toast: {
       error: (message: string) => toasts.push(message),
       success: (message: string) => toasts.push(message),
-      info: (content: React.ReactNode, options: { onClose: () => void }) => void (notice = { content, ...options }),
-      dismiss: closeNotice,
+      info: (content: React.ReactNode, options: { onClose: () => void }) => {
+        if (real) return realToast.info(content, options);
+        notice = { content, ...options };
+        return "notice";
+      },
+      dismiss: (id: string) => (real ? realToast.dismiss(id) : closeNotice()),
     },
   },
   fileURLToPath(import.meta.resolve("react-toastify")),
@@ -415,6 +422,23 @@ void test("a closed notice is a not now, but a request that goes away is not", a
   await send("connect/watch", asks({ ...JOIN, id: "join-2" }));
   await act(async () => closeNotice());
   assert.ok(readDevicePrefs().joinNoticesMutedUntil > Date.now());
+});
+
+void test("the notice of the next request shows while the one before still fades out", async () => {
+  real = true;
+  const container = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => container.render(<ToastContainer />));
+    await watchJoins(asks(JOIN));
+    assert.ok(text().includes("Studio"), text());
+    await send("connect/watch", asks({ ...JOIN, id: "join-2", name: "Laptop" }));
+    assert.ok(text().includes("Laptop"), text());
+    assert.equal(readDevicePrefs().joinNoticesMutedUntil, 0);
+  } finally {
+    await act(async () => view.render(null));
+    await act(async () => container.unmount());
+    real = false;
+  }
 });
 
 void test("no notice comes with the setting off, on a shared screen, or for an old request", async () => {

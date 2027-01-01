@@ -16,7 +16,6 @@ import { JoinDialog } from "./JoinDialog";
 /** As in T3: after the person puts one request off, no other notice comes for a day. */
 const MUTE_MS = 24 * 3_600_000;
 const CLOCK_MS = 15_000;
-const TOAST_ID = "t3-connect-join";
 
 const mute = () => setDevicePrefs({ joinNoticesMutedUntil: Date.now() + MUTE_MS });
 
@@ -65,7 +64,8 @@ function Watching({ onNotSetUp }: { onNotSetUp: () => void }) {
       byPerson = false;
       if (latest.current) setOpened(latest.current);
     };
-    toast.info(
+    // Each notice has its own id: the package ignores a new toast while one with the same id still fades out.
+    const shown = toast.info(
       <span className="flex items-center gap-3">
         <span className="min-w-0 flex-1">
           <span className="block">{msg("t3_connect.join.title")}</span>
@@ -77,11 +77,11 @@ function Watching({ onNotSetUp }: { onNotSetUp: () => void }) {
           {msg("t3_connect.join.review")}
         </Button>
       </span>,
-      { toastId: TOAST_ID, autoClose: false, closeOnClick: false, onClose: () => byPerson && mute() },
+      { autoClose: false, closeOnClick: false, onClose: () => byPerson && mute() },
     );
     return () => {
       byPerson = false;
-      toast.dismiss(TOAST_ID);
+      toast.dismiss(shown);
     };
   }, [id, name]);
 
