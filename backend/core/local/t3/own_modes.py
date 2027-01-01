@@ -1,8 +1,10 @@
-"""The own permission mode of each chat that runs a turn with another mode while nobody watches.
+"""The own permission mode of each chat that runs a turn with a stricter mode while nobody watches.
 
-T3 keeps one mode for a chat and has none for one turn. So Skynet changes the mode of the chat for such a turn, and
-gives the chat its own mode back after it. The file keeps that debt until it is paid, also when the app or the engine
-ends first.
+T3 keeps one mode for a chat and has none for one turn. A message can join a turn by a route that Skynet does not see:
+T3's own queue, a phone or a linked computer. So such a turn never gets a looser mode than its chat, as in T3's own
+scheduled tasks. For a stricter one Skynet changes the mode of the chat, and gives the chat its own mode back after the
+turn. The file keeps that debt until it is paid, also when the app or the engine ends first. An older version of
+Skynet can have left a looser mode in it, so each message of the user still checks for one.
 """
 
 import asyncio
@@ -42,6 +44,19 @@ _tasks: set[asyncio.Task[bool]] = set()
 
 class HeldModeError(T3RefusedError):
     """The chat still has the mode of an unwatched turn."""
+
+
+def stricter(first: str, second: str) -> str:
+    """Choose the mode that allows less.
+
+    Args:
+        first: A permission mode of the engine.
+        second: Another one.
+
+    Returns:
+        One of the two.
+    """
+    return min(first, second, key=_STRICTEST_FIRST.index)
 
 
 def lock(chat_id: str) -> asyncio.Lock:
@@ -135,11 +150,12 @@ async def _pay(client: T3Client, chat_id: str, entry: dict[str, str]) -> None:
         OSError: The entry stays, because the file cannot be written.
     """
     chat = await _chat(client, chat_id)
+    # The turn keeps the mode that it started with, whatever mode the chat shows now.
+    if chat is not None and chat["status"] in WORKING:
+        raise HeldModeError("refused", _BUSY)
     # Another mode is a later choice of the user, and stays. A cancelled start can leave a change on its way
     # while the chat still shows its own mode, so this sends the own mode then also.
     if chat is not None and chat["permissionMode"] in (entry["own"], entry["given"]):
-        if chat["status"] in WORKING:
-            raise HeldModeError("refused", _BUSY)
         # Only this chat, because the turn changed only this one. Its side chats keep their modes.
         await client.call("turns", "setPermissionMode", chat_id, entry["own"], True)
     _forget(chat_id)
@@ -256,7 +272,6 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
     if entry is None:
         return asked
     own, given = entry["own"], entry["given"]
-    stricter = min(own, given, key=_STRICTEST_FIRST.index)
     try:
         # A composer with a mode that allows less than the turn does not join it.
         if joins and min(given, own, asked or own, key=_STRICTEST_FIRST.index) == given:
@@ -266,7 +281,7 @@ async def settle(client: T3Client, chat_id: str, asked: str | None, *, joins: bo
         await _pay(client, chat_id, entry)
     except (T3EngineError, OSError) as error:
         raise HeldModeError("refused", _BUSY) from error
-    return stricter if asked == given else asked
+    return stricter(own, given) if asked == given else asked
 
 
 def copied(chat_id: str, new_chat_id: str) -> None:

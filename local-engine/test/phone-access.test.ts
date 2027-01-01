@@ -9,9 +9,11 @@ import { test } from "node:test";
 import { T3Connection } from "../src/connection.ts";
 import { Exposure } from "../src/exposure.ts";
 import { openLocalChat, type PhoneAccessState } from "../src/index.ts";
+import { createPhoneAccess } from "../src/phone-access.ts";
 import { Shell } from "../src/shell.ts";
 import { ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
 import { createTurns } from "../src/turns.ts";
+import { LocalChatError } from "../src/types.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, startTestSidecar, watch } from "./harness.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -187,4 +189,21 @@ test("the choice: closed by default, a start that fails gets the old one back, a
   } finally {
     other.close();
   }
+});
+
+test("a refusal that comes at once ends the watch with one error", () => {
+  const refusal = new LocalChatError("refused", "no");
+  const open = new Set<string>();
+  const connection = {
+    subscribe: (tag: string, _input: unknown, _onItem: unknown, onError: (error: LocalChatError) => void) => {
+      open.add(tag);
+      onError(refusal);
+      return () => { open.delete(tag); };
+    },
+  };
+  const errors: LocalChatError[] = [];
+  const stop = createPhoneAccess({ connection } as never).watch(() => assert.fail(), (error) => errors.push(error));
+  assert.deepEqual(errors, [refusal]);
+  assert.equal(open.size, 0);
+  stop();
 });

@@ -272,3 +272,22 @@ test("a real T3 answers both features, and a process outside it is safe", { time
     await sidecar.stop();
   }
 });
+
+test("a monitor that the server refuses at once does not stop the answer, and the next question asks again", async () => {
+  let asked = 0;
+  const connection = {
+    subscribe: (_tag: string, _input: unknown, _onItem: unknown, onError: (error: Error) => void) => {
+      asked += 1;
+      onError(new Error("refused"));
+      return () => {};
+    },
+    call: async (tag: string) =>
+      tag === WS_METHODS.serverGetProcessResourceHistory
+        ? { topProcesses: [] }
+        : { buckets: [], health: { native: { status: "healthy", lastSampleAt: NONE }, restartCount: 0 } },
+  };
+  const api = createDiagnostics({ connection } as unknown as Context, { watchMs: 200, now: () => 0 } as Machine);
+  await api.history(5);
+  await api.history(5);
+  assert.equal(asked, 2);
+});

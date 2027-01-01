@@ -16,7 +16,7 @@ from core.config import settings
 from core.local import cli_accounts, cli_settings
 from core.local.chat_providers import registry
 from core.local.t3 import accounts
-from core.local.t3.client import T3InvalidError
+from core.local.t3.client import T3DisconnectedError, T3EngineError, T3InvalidError
 
 
 class FakeEngine:
@@ -34,6 +34,8 @@ class FakeEngine:
         self.calls: list[tuple[str, Any]] = []
         # The accounts that the one project of this engine turns on itself.
         self.project_accounts: dict[str, bool] = {}
+        # The error of each change that turns an account on in the project.
+        self.project_error: T3EngineError | None = None
 
     async def call(self, group: str, method: str, *args: Any) -> Any:
         """Answer one ``providers`` call, or work with the chats and the rules of their project.
@@ -51,6 +53,8 @@ class FakeEngine:
         if group == "projectRules":
             assert args[0] == "/work"
             if method == "change":
+                if self.project_error is not None and True in args[1]["set"]["accounts"].values():
+                    raise self.project_error
                 self.project_accounts |= args[1]["set"]["accounts"]
             own = {name: row["enabled"] for name, row in self.rows.items()}
             return {"rules": {"accounts": {**own, **self.project_accounts}}, "own": []}
@@ -270,3 +274,46 @@ def test_an_account_is_off_in_its_projects_during_its_sign_out(provider_id: str,
 
     assert asyncio.run(sign_out()) == {account: False, "kiro": True}
     assert engine.project_accounts == {account: True, "kiro": True}
+
+
+@pytest.mark.parametrize("new_app", [False, True])
+def test_a_later_sync_turns_the_account_on_in_its_projects(new_app: bool) -> None:
+    """The engine was away at the end of the sign-out, and the app can also end before the next sync."""
+    engine = FakeEngine()
+    engine.project_accounts = {"pi": True}
+
+    async def sign_out() -> None:
+        """Sign out two times while the engine does not take the rule back."""
+        await accounts.sync(engine)  # ty: ignore[invalid-argument-type]
+        engine.project_error = T3DisconnectedError("disconnected", "away")
+        for _ in range(2):
+            async with accounts.held_off("pi"):
+                assert engine.project_accounts == {"pi": False}
+        await accounts.sync(engine)  # ty: ignore[invalid-argument-type]
+        assert engine.project_accounts == {"pi": False}
+
+    asyncio.run(sign_out())
+    engine.project_error = None
+    if new_app:
+        accounts._Saved.client = None
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.project_accounts == {"pi": True}
+    engine.project_accounts = {"pi": False}
+    asyncio.run(accounts.sync(engine))  # ty: ignore[invalid-argument-type]
+    assert engine.project_accounts == {"pi": False}
+
+
+def test_a_rule_that_the_engine_never_takes_back_is_dropped() -> None:
+    """A sync must not ask for it forever."""
+    engine = FakeEngine()
+    engine.project_accounts = {"pi": True}
+    engine.project_error = T3InvalidError("invalid", "no")
+
+    async def sign_out() -> None:
+        """Sign out."""
+        await accounts.sync(engine)  # ty: ignore[invalid-argument-type]
+        async with accounts.held_off("pi"):
+            pass
+
+    asyncio.run(sign_out())
+    assert accounts._read_off() == {}

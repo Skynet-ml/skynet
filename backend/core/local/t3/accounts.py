@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
 import shlex
@@ -15,7 +16,10 @@ from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from ...config import settings
+from ...safe_paths import replace_file
 from .. import cli_accounts, cli_quota, cli_settings
 from ..chat_providers import acp_registry, registry
 from ..cli_accounts import FIRST
@@ -65,6 +69,8 @@ class _Saved:
     order: list[str] = []
 
 
+# The projects whose own rule for an account is off for a sign-out.
+_OFF_FILE = "accounts-off-in-projects.json"
 # One sync at a time: two would save the same account twice.
 _lock = asyncio.Lock()
 
@@ -311,6 +317,61 @@ async def _switch_in_project(client: T3Client, folder: str, engine_id: str, *, o
     await client.call("projectRules", "change", folder, {"set": {"accounts": {engine_id: on}}})
 
 
+def _read_off() -> dict[str, list[str]]:
+    """Read the projects that wait for their own rule after a sign-out.
+
+    Returns:
+        The folders of each account, by the engine's id.
+    """
+    try:
+        return json.loads((Path(settings.local_state_dir) / _OFF_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        logger.warning("The projects where an account is off cannot be read: %s", type(error).__name__)
+        return {}
+
+
+def _write_off(engine_id: str, folders: list[str]) -> None:
+    """Store the projects of one account that wait for their own rule.
+
+    Args:
+        engine_id: The engine's id of the account.
+        folders: The projects. None drops the account.
+    """
+    path = Path(settings.local_state_dir) / _OFF_FILE
+    draft = path.with_name(f".{_OFF_FILE}.{uuid4().hex}")
+    entries = {name: kept for name, kept in {**_read_off(), engine_id: folders}.items() if kept}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        draft.write_text(json.dumps(entries), encoding="utf-8")
+        replace_file(draft, path)
+    except OSError as error:
+        logger.warning("The projects where an account is off cannot be stored: %s", type(error).__name__)
+    finally:
+        draft.unlink(missing_ok=True)
+
+
+async def _switch_back(client: T3Client, engine_id: str, folders: list[str]) -> None:
+    """Give projects their own rule for an account back. The next sync tries again what fails.
+
+    Args:
+        client: The client of the engine.
+        engine_id: The engine's id of the account.
+        folders: The projects.
+    """
+    left = []
+    for folder in folders:
+        try:
+            await _switch_in_project(client, folder, engine_id, on=True)
+        except T3EngineError as error:
+            logger.warning("The account %s stays off in a project: %s", engine_id, error.code)
+            # The engine gives the same answer to the same wrong change.
+            if not isinstance(error, (T3InvalidError, T3NotFoundError)):
+                left.append(folder)
+    _write_off(engine_id, left)
+
+
 @contextlib.asynccontextmanager
 async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[None]:
     """Keep an account off in the engine during its sign-out. The engine then ends the CLIs that hold the login.
@@ -341,8 +402,12 @@ async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[
         try:
             try:
                 await client.call("providers", "save", {**spec, "enabled": False})
-                for folder in await _own_projects(client, engine_id):
-                    projects.append(folder)
+                own = await _own_projects(client, engine_id)
+                projects = sorted({*_read_off().get(engine_id, []), *own})
+                if projects:
+                    # Before the change, because the app can end during the sign-out.
+                    _write_off(engine_id, projects)
+                for folder in own:
                     await _switch_in_project(client, folder, engine_id, on=False)
             except T3EngineError as error:
                 logger.warning("The chat engine did not stop %s for its sign-out: %s", engine_id, error.code)
@@ -351,11 +416,8 @@ async def held_off(provider_id: str, account_id: str = FIRST) -> AsyncGenerator[
             with contextlib.suppress(T3EngineError):
                 await client.call("providers", "save", spec)
                 _Saved.specs[engine_id] = spec
-            for folder in projects:
-                try:
-                    await _switch_in_project(client, folder, engine_id, on=True)
-                except T3EngineError as error:
-                    logger.warning("The account %s stays off in a project: %s", engine_id, error.code)
+            if projects:
+                await _switch_back(client, engine_id, projects)
 
 
 async def sync(client: T3Client) -> list[EngineAccount]:
@@ -396,6 +458,8 @@ async def sync(client: T3Client) -> list[EngineAccount]:
             with contextlib.suppress(T3NotFoundError):
                 await client.call("providers", "remove", row["account"])
             _Saved.specs.pop(row["account"], None)
+        for engine_id, folders in _read_off().items():
+            await _switch_back(client, engine_id, folders if engine_id in names else [])
         order = [account.engine_id for account in kept]
         if order != _Saved.order:
             # At a limit the engine moves a chat to the next account of this order.
