@@ -7921,7 +7921,7 @@
   "computer_links.chats.problem.unknown": "That did not work. Try again.",
   "computer_links.ports.button": "Ports",
   "computer_links.ports.title": "Ports of {name}",
-  "computer_links.ports.description": "Open a server that runs on the other computer here, on localhost. Its data goes over the link between the two computers.",
+  "computer_links.ports.description": "Open a server that runs on the other computer here, on localhost. Its data goes over the link between the two computers. On Windows, other user accounts on this computer can open it too.",
   "computer_links.ports.loading": "Loading the open ports",
   "computer_links.ports.empty": "No port of {name} is open here.",
   "computer_links.ports.failed": "The open ports did not load.",

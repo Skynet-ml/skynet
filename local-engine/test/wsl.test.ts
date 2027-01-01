@@ -9,6 +9,7 @@ import { T3Connection } from "../src/connection.ts";
 import type { FakeWsl } from "../fake/wsl.ts";
 import { startSidecar, type Sidecar, type SshComputersState } from "../src/index.ts";
 import { createSshComputers } from "../src/ssh-computers.ts";
+import { WS_METHODS } from "../src/t3.ts";
 import { findWsl } from "../src/wsl.ts";
 import { adapterDir, makeBaseDir, sidecarOptions } from "./harness.ts";
 
@@ -150,4 +151,42 @@ test("a Linux system is added, comes back after a restart, and is removed with i
     await second.close();
     await connection.close();
   }
+});
+
+test("a late cancel of an add lets the Linux system sleep", { timeout: 120_000 }, async () => {
+  act("ok");
+  const connection = await connect();
+  const reached = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  const call = async (method: never, input: never) => {
+    if (method === WS_METHODS.peerLinksLink) {
+      reached.resolve();
+      await go.promise;
+    }
+    return connection.call(method, input);
+  };
+  const { api, close } = open({ call } as never);
+  try {
+    await api.addWsl({ distro: "Debian", agreed: true });
+    await reached.promise;
+    await api.cancelAdd();
+    go.resolve();
+    assert.ok(await gone(holds()[0]!.pid));
+    assert.deepEqual((await connection.call(WS_METHODS.peerLinksList, {})).links, []);
+  } finally {
+    go.resolve();
+    await close();
+    await connection.close();
+  }
+});
+
+test("an end during the first question to the engine wakes no Linux system", async () => {
+  act("ok");
+  const go = Promise.withResolvers<unknown>();
+  const { api, close } = open({ call: () => go.promise } as never);
+  await api.addWsl({ distro: "Debian", agreed: true });
+  await close();
+  go.resolve({ environment: { serverVersion: "1.0.0" } });
+  await sleep(1_500);
+  assert.deepEqual(holds(), []);
 });

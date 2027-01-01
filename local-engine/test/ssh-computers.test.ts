@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { FakeSsh } from "../fake/ssh.ts";
+import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type HandoffState, type LocalChat, type Sidecar, type SshComputersState } from "../src/index.ts";
 import { createSshComputers } from "../src/ssh-computers.ts";
+import { WS_METHODS } from "../src/t3.ts";
 import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 const SECRET = "made-up secret";
@@ -59,6 +61,53 @@ async function open(stateFile?: string) {
     assert.fail(`No ${what}. Last state: ${JSON.stringify(states.at(-1))}`);
   };
   return { chat, states, until };
+}
+
+/** The computers over the real engine. `before` can hold or refuse a call on its way. */
+async function openOver(before: (method: string) => unknown, stateFolder?: string) {
+  const connection = await T3Connection.connect({ httpBaseUrl: sidecars[0]!.httpBaseUrl, credential: sidecars[0]!.bootstrapToken });
+  const call = async (method: never, input: never) => {
+    await before(method);
+    return connection.call(method, input);
+  };
+  const ssh = createSshComputers({ connection: { call } as never }, stateFolder);
+  let state!: SshComputersState;
+  ssh.api.watch((next) => (state = next), assert.ifError);
+  const until = async (match: () => unknown, what: string) => {
+    for (let tries = 600; tries > 0; tries--) {
+      if (await match()) return;
+      await sleep(100);
+    }
+    assert.fail(`No ${what}. Last state: ${JSON.stringify(state)}`);
+  };
+  const add = async (host: string) => {
+    await ssh.api.add({ host, agreed: true });
+    await until(() => !state.adding, `added ${host}`);
+    return state.computers[0]!.environmentId;
+  };
+  const links = async () => (await connection.call(WS_METHODS.peerLinksList, {})).links;
+  const unlink = async (environmentId: string) => void (await connection.call(WS_METHODS.peerLinksUnlink, { environmentId } as never));
+  const close = async () => {
+    await ssh.close();
+    for (const { environmentId } of await links()) await unlink(environmentId);
+    await connection.close();
+  };
+  return { api: ssh.api, state: () => state, until, add, links, unlink, close };
+}
+const tunnels = () => calls().filter(({ forward }) => forward);
+
+/** Holds the next call of this method until `go`. */
+function gate(method: string) {
+  const reached = Promise.withResolvers<void>();
+  const go = Promise.withResolvers<void>();
+  let armed = false;
+  const before = async (called: string) => {
+    if (!armed || called !== method) return;
+    armed = false;
+    reached.resolve();
+    await go.promise;
+  };
+  return { before, arm: () => void (armed = true), reached: reached.promise, go: go.resolve };
 }
 
 test("the hosts come from the SSH config, with names and addresses only", async () => {
@@ -256,5 +305,118 @@ test("each failure has its own reason, and a cancelled add leaves nothing", { ti
     assert.ok(!calls().some(({ forward, pid }) => forward && lives(pid)));
   } finally {
     await chat.close();
+  }
+});
+
+test("a remove that fails keeps the computer, and the next one removes it", { timeout: 120_000 }, async () => {
+  act("ok");
+  let down = false;
+  const ssh = await openOver((method) => {
+    if (down && method === WS_METHODS.peerLinksUnlink) throw new Error("The engine is away.");
+  }, makeBaseDir());
+  try {
+    const environmentId = await ssh.add("studio");
+    down = true;
+    await assert.rejects(ssh.api.remove(environmentId), /away/);
+    assert.equal(ssh.state().computers.length, 1, "the computer is still in the list");
+    down = false;
+    assert.deepEqual(await ssh.api.remove(environmentId), { stoppedThere: true });
+    assert.deepEqual(ssh.state().computers, []);
+    assert.deepEqual(await ssh.links(), []);
+    assert.ok(!tunnels().some(({ pid }) => lives(pid)));
+  } finally {
+    await ssh.close();
+  }
+});
+
+test("a remove during a reconnect leaves no new link", { timeout: 120_000 }, async () => {
+  act("ok");
+  const { before, arm, reached, go } = gate(WS_METHODS.peerLinksLink);
+  let removing = false;
+  const ssh = await openOver((method) => {
+    // The link comes just after the remove read the links, while the tunnel still stands.
+    if (removing && method === WS_METHODS.peerLinksList) setTimeout(go, 20);
+    return before(method);
+  });
+  try {
+    const environmentId = await ssh.add("studio");
+    await ssh.unlink(environmentId);
+    arm();
+    await ssh.api.reconnect(environmentId);
+    await reached;
+    removing = true;
+    setTimeout(go, 1_000);
+    await ssh.api.remove(environmentId);
+    await sleep(1_000);
+    assert.deepEqual(await ssh.links(), []);
+  } finally {
+    go();
+    await ssh.close();
+  }
+});
+
+test("the SSH config of the user cannot open the tunnel to the network", { timeout: 120_000 }, async () => {
+  act("ok");
+  const ssh = await openOver(() => {});
+  try {
+    await ssh.add("studio");
+    const { args } = tunnels()[0]!;
+    assert.equal(args[args.indexOf("GatewayPorts=no") - 1], "-o");
+    assert.ok(args.indexOf("GatewayPorts=no") < args.indexOf("--"));
+  } finally {
+    await ssh.close();
+  }
+});
+
+test("a known computer at another address closes the tunnel of the old address", { timeout: 120_000 }, async () => {
+  act("ok");
+  const ssh = await openOver(() => {});
+  try {
+    await ssh.add("studio");
+    await ssh.add("other");
+    assert.deepEqual(ssh.state().computers.map(({ host }) => host), ["other"]);
+    const [old, now] = tunnels();
+    await ssh.until(() => !lives(old!.pid), "end of the old tunnel");
+    assert.ok(lives(now!.pid));
+  } finally {
+    await ssh.close();
+  }
+});
+
+test("a late cancel keeps the link of a computer that was in the list", { timeout: 120_000 }, async () => {
+  act("ok");
+  const { before, arm, reached, go } = gate(WS_METHODS.peerLinksLink);
+  const ssh = await openOver(before);
+  try {
+    await ssh.add("studio");
+    arm();
+    await ssh.api.add({ host: "studio", agreed: true });
+    await reached;
+    await ssh.api.cancelAdd();
+    go();
+    // Longer than the cancel needs, shorter than the next check.
+    await sleep(3_000);
+    assert.equal((await ssh.links()).length, 1);
+    assert.equal(ssh.state().computers[0]!.status, "connected");
+  } finally {
+    go();
+    await ssh.close();
+  }
+});
+
+test("an add that cannot be saved says so and leaves nothing", { timeout: 120_000 }, async () => {
+  act("ok");
+  const stateFolder = makeBaseDir();
+  mkdirSync(join(stateFolder, "skynet-ssh-computers.json.new"));
+  const ssh = await openOver(() => {}, stateFolder);
+  try {
+    await ssh.api.add({ host: "studio", agreed: true });
+    await ssh.until(() => !ssh.state().adding || ssh.state().adding!.problem, "end of the add");
+    assert.equal(ssh.state().adding?.problem?.reason, "unknown");
+    assert.deepEqual(ssh.state().computers, []);
+    assert.deepEqual(await ssh.links(), []);
+    await ssh.until(() => !tunnels().some(({ pid }) => lives(pid)), "end of the tunnel");
+  } finally {
+    await ssh.close();
   }
 });
