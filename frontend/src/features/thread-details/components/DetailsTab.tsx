@@ -10,7 +10,7 @@ import { openPaneTab, type TabProps, type TabView } from "@/features/artifacts/t
 import { useOpenSideThread } from "@/features/artifacts/tabs/use-open-side-thread";
 import { useEngineOn } from "@/features/devices";
 import { engineCall, useEngineRead } from "@/features/local-engine";
-import { knownEngineChat, onEngineChats, useChatFamily } from "@/features/local-engine/chats";
+import { knownEngineChat, onEngineChats, useChatFamily, useTurnRecovery } from "@/features/local-engine/chats";
 import { EngineGitCard } from "@/features/local-engine/files";
 import type {
   ChatFamily,
@@ -49,6 +49,7 @@ import {
   GitPullRequest,
   Globe,
   Info,
+  LinkBreak,
   Play,
   type Icon,
 } from "@/shared/ui/icons";
@@ -262,7 +263,45 @@ function Automations({ chatId }: { chatId: string }) {
   );
 }
 
-function Lineage({ chatId, family, shown }: { chatId: string; family: ChatFamily; shown: boolean }) {
+/** Ends the chat's CLI session. The next message starts one that continues the conversation. */
+function DisconnectSession({ chatId, working, onEnd }: { chatId: string; working: boolean; onEnd: () => Promise<void> }) {
+  const [busy, setBusy] = React.useState(false);
+  const disconnect = async () => {
+    setBusy(true);
+    try {
+      await engineCall("turns", "disconnect", chatId);
+    } catch {
+      toast.error(msg("chat_details.disconnect_session_failed"));
+    }
+    await onEnd();
+    setBusy(false);
+  };
+  return (
+    <button
+      type="button"
+      disabled={busy || working}
+      aria-busy={busy}
+      onClick={() => void disconnect()}
+      className={cn(PRESSABLE, "disabled:pointer-events-none disabled:opacity-50")}
+    >
+      <LinkBreak className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className="min-w-0 flex-1 truncate">{msg("chat_details.disconnect_session")}</span>
+    </button>
+  );
+}
+
+function Lineage({
+  chatId,
+  family,
+  working,
+  shown,
+}: {
+  chatId: string;
+  family: ChatFamily;
+  working: boolean;
+  shown: boolean;
+}) {
+  const { recovery, reload } = useTurnRecovery(chatId);
   const [past, setPast] = React.useState(false);
   const [now, setNow] = React.useState(Date.now);
   const agents = family.members.filter((member) => member.subagentId);
@@ -277,7 +316,7 @@ function Lineage({ chatId, family, shown }: { chatId: string; family: ChatFamily
     const timer = setInterval(tick, 1_000);
     return () => clearInterval(timer);
   }, [running.length, shown]);
-  if (!related.length && !agents.length) return null;
+  if (!related.length && !agents.length && !recovery?.connected) return null;
   const list = (members: typeof agents) => (
     <ul className="flex flex-col">
       {members.slice(0, limit).map((agent) => (
@@ -310,6 +349,7 @@ function Lineage({ chatId, family, shown }: { chatId: string; family: ChatFamily
       )}
       {past && list(ended)}
       {more}
+      {recovery?.connected && <DisconnectSession chatId={chatId} working={working} onEnd={reload} />}
     </Section>
   );
 }
@@ -640,6 +680,7 @@ function Details({ chat, paneShown }: { chat: ChatSummary; paneShown: boolean })
   const repositories = git.value ?? [];
   const main = repositories.find(({ path }) => path === "")?.status ?? null;
   const changed = repositories.filter(({ status }) => status.files.length > 0);
+  const working = chat.status === "running" || chat.status === "waiting";
   const openChanges = () => openPaneTab({ kind: "changes", ref: null, preview: false });
 
   const sections: Record<DetailsItemId, React.ReactNode> = {
@@ -703,9 +744,9 @@ function Details({ chat, paneShown }: { chat: ChatSummary; paneShown: boolean })
     ),
     servers: <Servers chatId={chatId} />,
     automations: <Automations chatId={chatId} />,
-    lineage: family && <Lineage chatId={chatId} family={family} shown={paneShown} />,
+    lineage: family && <Lineage chatId={chatId} family={family} working={working} shown={paneShown} />,
     sideChats: family && <SideChatRows chatId={chatId} family={family} />,
-    tasks: <Tasks chatId={chatId} working={chat.status === "running" || chat.status === "waiting"} />,
+    tasks: <Tasks chatId={chatId} working={working} />,
     usage: <Usage account={chat.model.account} shown={paneShown} />,
     context: <ContextUse chatId={chatId} updatedAt={chat.updatedAt} />,
     machine: <Machine shown={paneShown} />,

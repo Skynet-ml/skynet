@@ -50,6 +50,7 @@ stub("@/features/local-runtime", {
   ...(await jiti.import<Record<string, unknown>>("@/features/local-runtime/lib/text-generators")),
   useEngineReady: () => engineReady,
 });
+const { toast } = await jiti.import<{ toast: Record<"success" | "error", unknown> }>("react-toastify");
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
 let linked = false;
 stub("@/shared/hooks/use-linked-account", {
@@ -171,6 +172,9 @@ const USER_AGENTS = {
 };
 
 /** A fake Mac app window: its bridges, its saved chats and the answers of its engine. */
+/** The calls with a body that the palette made. */
+const posted: unknown[][] = [];
+
 async function openPalette(
   t: { after: (done: () => void) => void },
   { local, desktop = {}, chats = [], answers = {} }: {
@@ -204,8 +208,9 @@ async function openPalette(
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
     CustomEvent: dom.window.CustomEvent,
     IS_REACT_ACT_ENVIRONMENT: true,
-    fetch: async (url: string) => {
+    fetch: async (url: string, init?: RequestInit) => {
       const path = Object.keys(answers).find((end) => String(url).endsWith(end));
+      if (init?.body) posted.push([new URL(String(url), "https://example.test").pathname, JSON.parse(String(init.body))]);
       return Response.json(path ? answers[path] : {}, { status: path ? 200 : 404 });
     },
   };
@@ -312,6 +317,34 @@ void test("each row of the Mac app opens its page or does its action", async (t)
   } finally {
     setKeyRules(null);
   }
+});
+
+void test("Restart agent session is there for the open chat of the engine, and says how it ended", async (t) => {
+  const before = { ...toast };
+  t.after(() => void Object.assign(toast, before));
+  const said: string[] = [];
+  toast.success = ((text: unknown) => said.push(String(text))) as never;
+  toast.error = ((text: unknown) => said.push(String(text))) as never;
+  const restart = "/local/engine/v1/turns/restartSession";
+  const answers: Record<string, unknown> = { [restart]: { result: null } };
+  await t.test("another chat", async (t) => {
+    agentPanel = { activeChatId: "cloud-chat" };
+    const { row } = await openPalette(t, { local: true });
+    assert.equal(row("action-restart-agent"), null);
+  });
+  // The engine chat of the test with the hidden tag.
+  agentPanel = { activeChatId: "shown" };
+  const { choose } = await openPalette(t, { local: true, answers });
+  const ends = async () => {
+    await choose("action-restart-agent");
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    return said.at(-1);
+  };
+  posted.length = 0;
+  assert.match((await ends())!, /The agent session will restart/);
+  assert.deepEqual(posted, [[restart, { args: ["shown"] }]]);
+  delete answers[restart];
+  assert.equal(await ends(), "Could not restart the agent session. Try again.");
 });
 
 void test("the rows of the Mac app are not on the web, and need their own bridge", async (t) => {

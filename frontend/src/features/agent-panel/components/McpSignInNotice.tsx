@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import { engineCall, signInToMcpServer, useMcpPicture } from "@/features/local-engine";
-import type { EngineMcpServer } from "@/features/local-engine/types";
+import type { EngineMcpServer, McpSignInChoice } from "@/features/local-engine/types";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
@@ -19,6 +20,37 @@ type Target = NonNullable<ProviderNotice["mcpSignIn"]>;
 // The CLI does not tell a later view of the chat that this sign-in ended.
 const signedInAt = new Map<string, number>();
 
+/** The other answer to a sign-in that the user does not want: no server, or no question. */
+function useSignInChoice(server: string, asks: boolean) {
+  const [known, setKnown] = React.useState<{ server: string; choice: McpSignInChoice }>();
+  const [busy, setBusy] = React.useState(false);
+  React.useEffect(() => {
+    if (!asks || !isLocalMode()) return;
+    let gone = false;
+    engineCall<McpSignInChoice>("mcp", "signInChoice", server)
+      .then((choice) => !gone && setKnown({ server, choice }))
+      // The sign-in works without the other answer.
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [server, asks]);
+  const choice = known?.server === server ? known.choice : null;
+  const choose = async () => {
+    setBusy(true);
+    try {
+      if (choice === "turn_off") await engineCall("mcp", "setAgentServer", server, false);
+      else await engineCall("mcp", "dismissSignIn", server);
+      setKnown({ server, choice: choice === "turn_off" ? "off" : "dismissed" });
+    } catch {
+      toast.error(msg("agent.mcp_sign_in.choice_failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { choice, busy, choose };
+}
+
 /** The sign-in to an MCP server that the agent needs. It ends as one quiet line. */
 export function McpSignInNotice({ target, at }: { target: Target; at: number }) {
   const { chatId, providerThreadId, server, requested } = target;
@@ -30,6 +62,7 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
   const [here, setHere] = React.useState(() => (signedInAt.get(key) ?? -1) >= at);
   const [state, setState] = React.useState<"idle" | "busy" | "failed">("idle");
   const mounted = React.useRef(false);
+  const other = useSignInChoice(server, !requested);
 
   React.useEffect(() => {
     mounted.current = true;
@@ -68,6 +101,8 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
       />
     );
 
+  if (other.choice === "dismissed") return null;
+
   const button = (
     <Button
       type="button"
@@ -103,12 +138,30 @@ export function McpSignInNotice({ target, at }: { target: Target; at: number }) 
         role="status"
         className="flex min-w-0 flex-col gap-1 text-[0.8125rem] text-muted-foreground"
       >
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           {logo}
           <span className="min-w-0 [overflow-wrap:anywhere]">
             {formatMsg("agent.mcp_sign_in.needed", { name })}
           </span>
-          {button}
+          {other.choice === "off" ? (
+            <span className="shrink-0">{msg("agent.mcp_sign_in.turned_off")}</span>
+          ) : (
+            <>
+              {button}
+              {other.choice && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={other.busy || state === "busy"}
+                  aria-busy={other.busy}
+                  onClick={() => void other.choose()}
+                >
+                  {msg(other.choice === "turn_off" ? "agent.mcp_sign_in.turn_off" : "agent.mcp_sign_in.dismiss")}
+                </Button>
+              )}
+            </>
+          )}
         </div>
         {failed}
       </div>

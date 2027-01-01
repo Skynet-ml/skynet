@@ -268,6 +268,7 @@ import { IdleCompactChip } from "./IdleCompactChip";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
 import { EngineQueue } from "./EngineQueue";
+import { EngineResumeNote } from "./EngineResumeNote";
 import { CliVersionNote } from "./CliVersionNote";
 import { FallbackModelNote } from "./FallbackModelNote";
 import { ForceStopNote } from "./ForceStopNote";
@@ -4120,6 +4121,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         )}
         {agentConversationId !== null && !webChat && (
           <ForceStopNote key={agentConversationId} chatId={agentConversationId} stopped={!activeBusy} className={CHAT_COLUMN} />
+        )}
+        {agentConversationId !== null && !webChat && (
+          <EngineResumeNote
+            key={`resume:${agentConversationId}`}
+            chatId={agentConversationId}
+            stopped={!activeBusy}
+            className={CHAT_COLUMN}
+          />
         )}
         {agentConversationId !== null && !webChat && (
           <EngineQueue

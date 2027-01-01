@@ -22,6 +22,7 @@ export {
 export { linkTitle, onLinkTitles, wantLinkTitle } from "./lib/link-titles";
 export { forceStopEngineChat, forceStopLinkedChat } from "./lib/force-stop";
 export { useChatFamily } from "./lib/use-chat-family";
+export { useTurnRecovery } from "./lib/use-turn-recovery";
 export { engineWorktree, removeEngineWorktree, type EngineWorktree } from "./lib/worktree";
 export { planRewind, runRewind, type RewindOutcome, type RewindPlan } from "./lib/rewind";
 export { turnAfter } from "./lib/turn-points";

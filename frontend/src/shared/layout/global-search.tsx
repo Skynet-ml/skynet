@@ -6,7 +6,7 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
-import { ChatsCircle, Code, Crosshair, LinkSimple, MagnifyingGlass, AgentRobot, Plug, SignOut, Sparkle } from "@/shared/ui/icons";
+import { ArrowClockwise, ChatsCircle, Code, Crosshair, LinkSimple, MagnifyingGlass, AgentRobot, Plug, SignOut, Sparkle } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
 
 import {
@@ -17,6 +17,8 @@ import {
 } from "@/features/agent-panel";
 import { helpEntries, openHelp } from "@/features/ask-for-help";
 import { interfaceBridge, useInterfaceState } from "@/features/custom-frontends";
+import { engineCall } from "@/features/local-engine";
+import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { useEngineReady } from "@/features/local-runtime";
 import { useHiddenChats } from "@/features/organise-chats";
 import { copyPromptLink, draftLinks } from "@/features/prompt-links";
@@ -159,6 +161,8 @@ export function GlobalSearch() {
       icon: APP_PAGE_ICONS[page.id],
       run: () => router.push(page.href),
     }));
+    const active = agentPanel?.activeChatId;
+    const engineChat = active && isKnownEngineChat(active) ? active : null;
     const actions: SearchItem[] = [
       ...(agentPanel
         ? [
@@ -169,6 +173,23 @@ export function GlobalSearch() {
               keywords: splitKeywords(msg("app.shell.search.kw.open_agent")),
               icon: AgentRobot,
               run: () => router.push("/chat"),
+            },
+          ]
+        : []),
+      ...(engineChat
+        ? [
+            {
+              id: "action-restart-agent",
+              group: "actions" as const,
+              label: msg("app.shell.search.restart_agent"),
+              keywords: splitKeywords(msg("app.shell.search.kw.restart_agent")),
+              icon: ArrowClockwise,
+              run: () => {
+                engineCall("turns", "restartSession", engineChat).then(
+                  () => toast.success(msg("app.shell.search.restart_agent_done")),
+                  () => toast.error(msg("app.shell.search.restart_agent_failed")),
+                );
+              },
             },
           ]
         : []),
