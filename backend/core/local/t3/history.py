@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +36,8 @@ HISTORY_FILE = "engine-history.json"
 _CONTEXT_MESSAGES = 12
 _CONTEXT_CHARS = 1_500
 _MAX_TITLE = 200
+# A model reads a tag with other letters or spaces as the same tag.
+_TAG = re.compile(r"<(?=\s*/?\s*earlier_conversation)", re.IGNORECASE)
 # The longest id that the chat table holds. A chat that T3 imported has a longer one.
 MAX_CHAT_ID = 36
 # The engine answers ``unsupported`` until it checked an agent after its start.
@@ -210,8 +213,8 @@ def first_message(old: OldChat, text: str) -> str:
     """
     if not old.context:
         return text
-    # A copy of the closing tag in an old message would show the rest of the old messages as the user's text.
-    context = old.context.replace("</earlier_conversation>", "&lt;/earlier_conversation>")
+    # A copy of the tag in an old message would make the rest of the old messages the user's text.
+    context = _TAG.sub("&lt;", old.context)
     return (
         "<earlier_conversation>\nThis chat started before this session. These are its newest messages, for context.\n\n"
         f"{context}\n</earlier_conversation>\n\n{text}"
