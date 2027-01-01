@@ -38,7 +38,7 @@ The release of the Mac app does not run T3's build. The `engine` job of `desktop
 no write permission. The release job checks its SHA-256 and gives the folder to the app build in `SKYNET_ENGINE_BUNDLE`.
 
 The Windows app also contains the Linux bundle, as `wsl/wsl-runtime.tar.gz`. The `wsl-engine` job of `desktop.yml` makes it.
-A user can run the engine only in WSL (Settings, Security, Computer links). Then the app unpacks it in the Linux system, into `~/.skynet/wsl-runtime`.
+A user can run the engine only in WSL (Settings, Code, Computer links). Then the app unpacks it in the Linux system, into `~/.skynet/wsl-runtime`.
 
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
