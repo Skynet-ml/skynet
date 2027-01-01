@@ -148,7 +148,8 @@ export function ReportRequestCard({
         message,
         items.filter((item) => chosen.includes(item.id)),
         new AbortController().signal,
-        `${request.chat_id}:${request.id}`,
+        // The server sends one email for each id, so a repeat with other steps needs another one.
+        [request.chat_id, request.id, ...items.flatMap(({ id }) => (chosen.includes(id) ? [id] : []))].join(":"),
       );
       if (sent?.status !== "sent") {
         setNotSent(sent?.status === "failed" ? sent.reason : msg("ask_for_help.failed_server"));

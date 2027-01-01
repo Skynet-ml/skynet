@@ -62,7 +62,8 @@ _TAG = re.compile(r"<(?=\s*/?\s*skynet_context)", re.IGNORECASE)
 # T3 writes this line above a message of a guest, and T3's own screens send one without Skynet's check.
 _GUEST = re.compile(r"Message from guest [^\n]+, sent by the owner:\n\n")
 _NOTICES = re.compile(r"<(job|command)_notices>\n[^<]*\n</\1_notices>")
-# The notices of the messages that left the queue before the agent got them, for each chat.
+# The notices of the messages that left the queue before the agent got them, for each chat. Only this memory has
+# them: the job store counts them as told, so they are lost when the app quits before the user's next message.
 _UNTOLD: dict[str, list[str]] = {}
 _SCREEN_NOTE = f"""\
 The MCP server ``skynet`` has the tools of this screen: {{names}}. When your own list lacks one of them, read its \
@@ -202,6 +203,20 @@ def plain_text(text: str) -> str:
         The message with each of the block's tags as plain text.
     """
     return _TAG.sub("&lt;", text)
+
+
+def as_user(text: str) -> str:
+    """Make a message of the user unable to start with the line of a guest, which only T3 writes.
+
+    The user can paste a guest's message. Skynet's block behind it would then count as the guest's own words.
+
+    Args:
+        text: The message, without the block.
+
+    Returns:
+        The message, with a space in front when it starts with that line.
+    """
+    return f" {text}" if _GUEST.match(text) else text
 
 
 def own_text(text: str) -> str:
@@ -419,4 +434,4 @@ def with_context(
     if len(block) > room:
         logger.warning("The notes of a chat are too long for the engine, so its message goes without them.")
         return text
-    return f'{text}{_OPEN}{present}">\n{block}{_CLOSE}'
+    return f'{as_user(text)}{_OPEN}{present}">\n{block}{_CLOSE}'

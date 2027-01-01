@@ -995,7 +995,12 @@ void test("a drawing on a draft image gives a changed file, and a sent image has
   });
   // The start of a PNG file with Display P3 colours.
   const wide = [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 4, 0x63, 0x49, 0x43, 0x50, 12, 13, 0, 1, 0, 0, 0, 0];
-  t.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array(wide)));
+  // The test preload makes `fetch` an accessor, and `mock.method` takes only a plain method.
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array(wide))) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = fetchBefore;
+  });
   t.mock.method(canvas, "toBlob", (done: (blob: Blob) => void, type: string) =>
     done(new Blob(["drawn"], { type })),
   );

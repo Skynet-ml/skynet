@@ -51,7 +51,7 @@ from ...local.t3.source_control import check_source_control
 from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
-from ...local.t3.turn_context import keep_notices, own_text, plain_text, users_hits
+from ...local.t3.turn_context import as_user, keep_notices, own_text, plain_text, users_hits
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
 from ...local.t3.usage_data import get_usage_data
@@ -71,20 +71,28 @@ _STARTS_MESSAGE = {
     ("homeWidgets", "refresh"): 1,
 }
 # In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
-# not look like Skynet's own notes. These texts go to a file, a search or the code host, so they stay exact.
+# not look like Skynet's own notes. These texts go to a file, a search, the code host, a device or the own tool of an
+# app that a chat shows, so they stay exact.
 _EXACT_TEXT = {
+    ("deviceTools", "act"),
     ("files", "find"),
+    ("files", "listIgnored"),
     ("files", "save"),
     ("files", "searchText"),
     ("issues", "comment"),
     ("issues", "create"),
     ("issues", "edit"),
+    ("issues", "list"),
+    ("providers", "searchRegistry"),
     ("pullReviews", "comment"),
     ("pullReviews", "edit"),
     ("pullReviews", "editComment"),
+    ("pullReviews", "filterOptions"),
     ("pullReviews", "reply"),
+    ("pullReviews", "reviewers"),
     ("pullReviews", "submitReview"),
     ("threads", "search"),
+    ("visuals", "callTool"),
     ("workflows", "saveFile"),
 }
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
@@ -1133,7 +1141,7 @@ def create_local_engine_router() -> APIRouter:
                     body.args[2] = body.args[2].removesuffix(notes)
                 body.args = _plain(body.args)
                 if notes:
-                    body.args[2] += notes
+                    body.args[2] = as_user(body.args[2]) + notes
             if (group, method) == ("guestLinks", "send"):
                 await check_guest_message(client, *body.args)
             cancels = (group, method) == ("turns", "cancelQueued") and len(body.args) == 2

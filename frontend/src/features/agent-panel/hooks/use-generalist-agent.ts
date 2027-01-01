@@ -108,6 +108,7 @@ import {
   endSteeredCalls,
   endToolCalls,
   errorCause,
+  isOpenCall,
   pendingToolCall,
   placeToolCall,
   settleToolCalls,
@@ -2145,13 +2146,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 // spinning forever when the SSE socket dies mid-tool (e.g.
                 // backend restart, network drop). Without this the chip
                 // sits at "פועל כעת" indefinitely with no recovery path.
-                const hasRunning = last.toolCalls?.some((t) => t.status === "running");
-                if (!hasRunning) return prev;
+                if (!last.toolCalls?.some(isOpenCall)) return prev;
                 const next = prev.slice();
                 next[next.length - 1] = {
                   ...last,
                   toolCalls: endToolCalls(
-                    last.toolCalls ?? [],
+                    last.toolCalls,
                     errorCause(code),
                     Date.now(),
                   ),

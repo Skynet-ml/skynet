@@ -703,7 +703,7 @@ const type = async (name: string, value: string) => {
   });
 };
 
-test("a computer is added by SSH only after the person reads what is installed and agrees", async () => {
+void test("a computer is added by SSH only after the person reads what is installed and agrees", async () => {
   answers["sshComputers/hosts"] = () => [];
   await open();
   await send("sshComputers/watch", NO_SSH);
@@ -726,14 +726,14 @@ test("a computer is added by SSH only after the person reads what is installed a
   assert.ok(called("computerLinks/list").length > before);
 });
 
-test("Stop ends an SSH connection that is under way", async () => {
+void test("Stop ends an SSH connection that is under way", async () => {
   await open();
   await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null } });
   await press("Stop");
   assert.equal(called("sshComputers/cancelAdd").length, 1);
 });
 
-test("an unknown host key shows the command to run, and nobody answers for the person", async () => {
+void test("an unknown host key shows the command to run, and nobody answers for the person", async () => {
   await open();
   await send("sshComputers/watch", {
     ...NO_SSH,
@@ -744,7 +744,7 @@ test("an unknown host key shows the command to run, and nobody answers for the p
   assert.ok(button("Copy the command"));
 });
 
-test("SSH asks for a password, sends it once and keeps nothing on the page", async () => {
+void test("SSH asks for a password, sends it once and keeps nothing on the page", async () => {
   await open();
   const prompt = { id: "p1", destination: "studio", username: "me", attempt: 1 };
   await send("sshComputers/watch", { ...NO_SSH, adding: { host: "studio", wsl: false, problem: null }, prompt });
@@ -760,7 +760,7 @@ test("SSH asks for a password, sends it once and keeps nothing on the page", asy
   assert.deepEqual(called("sshComputers/dismissPrompt"), [["p2"]]);
 });
 
-test("an SSH computer is in one list, connects again and is removed through SSH", async () => {
+void test("an SSH computer is in one list, connects again and is removed through SSH", async () => {
   answers["sshComputers/remove"] = () => ({ stoppedThere: false });
   await open(access, [LAPTOP]);
   await send("sshComputers/watch", {
@@ -779,7 +779,7 @@ test("an SSH computer is in one list, connects again and is removed through SSH"
   assert.match(toasts.join(), /can still run/);
 });
 
-test("a Linux system in WSL is added after a yes, and a computer without WSL shows nothing of it", async () => {
+void test("a Linux system in WSL is added after a yes, and a computer without WSL shows nothing of it", async () => {
   answers["sshComputers/distros"] = () => null;
   await open();
   await send("sshComputers/watch", NO_SSH);
