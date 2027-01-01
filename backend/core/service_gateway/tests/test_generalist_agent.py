@@ -8478,7 +8478,7 @@ def test_the_chat_gets_the_skills_of_the_plugins_of_the_other_clis(monkeypatch: 
         copy("antigravity", False, skill("off", "")),
         copy("claude-code", True, skill("double", "")),
     )
-    monkeypatch.setattr(generalist_module, "installed_plugins", lambda: [SimpleNamespace(copies=copies)])
+    monkeypatch.setattr(generalist_module, "installed_plugins", lambda **_kwargs: [SimpleNamespace(copies=copies)])
     assert [(found.name, found.body) for found in generalist_module._with_plugin_skills(own)] == [
         ("tidy", "own"),
         ("plan", "new"),
