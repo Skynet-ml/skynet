@@ -13,6 +13,8 @@ import { ORCHESTRATION, id } from "../src/t3.ts";
 import * as Schema from "effect/Schema";
 import { OrchestrationV2GetTurnItemResult } from "@t3tools/contracts/orchestrationV2";
 import { GuestStreamEvent } from "@t3tools/contracts/guestStream";
+import { markdownDestinationHostPath } from "@t3tools/shared/markdownLinks";
+import { chatMarkdownImageSources } from "@t3tools/shared/markdownPipeline";
 import { makeBaseDir, t3Dir } from "./harness.ts";
 
 /** A package that T3 has for its own build and tests. */
@@ -247,11 +249,98 @@ test("a step shows a long output and the live output of a command when the guest
   assert.equal(outputs(), 0);
 });
 
+test("pictures and links with spaces, brackets and encoded characters keep their full address", { timeout: 30_000 }, () => {
+  const base = snapshot.item.projection.visibleTurnItems.find(({ item }) => item.type === "assistant_message")!;
+  const shown = (text: string) => {
+    const page = openPage("guest", "https://host.invalid/guest?share=s1");
+    page.emit(view());
+    page.emit({ ...snapshot, item: { ...snapshot.item, projection: { ...snapshot.item.projection, visibleTurnItems: [{ ...base, item: { ...base.item, text } }] } } });
+    return page.document.querySelector(".agent");
+  };
+  const pictures = [
+    ["/tmp/my%20plot.png", "/tmp/my plot.png"],
+    ["</tmp/my plot (1).png>", "/tmp/my plot (1).png"],
+    ["</tmp/a\\<b\\>.png>", "/tmp/a<b>.png"],
+    ["/tmp/plot_(1).png", "/tmp/plot_(1).png"],
+    ["file:///tmp/my%20plot.png", "/tmp/my plot.png"],
+    ["file:///C:/work/plot.png", "C:/work/plot.png"],
+    ["/tmp/plot.png?v=2#top", "/tmp/plot.png"],
+  ] as const;
+  for (const [target, path] of pictures) {
+    const text = `![plot](${target}) end`;
+    // The server gives only a picture that T3's own parser finds in the reply.
+    assert.deepEqual(chatMarkdownImageSources(text).map(markdownDestinationHostPath), [path], target);
+    const agent = shown(text);
+    assert.equal(new URL(agent.querySelector("img")?.getAttribute("src") ?? "", "https://host.invalid").searchParams.get("path"), path, target);
+    assert.equal(agent.textContent.trim(), "end", target);
+  }
+  const wiki = "https://example.invalid/wiki/A_(b)";
+  for (const [text, words] of [[`See [it](${wiki}) now`, "See it now"], [`See [it](<${wiki}> "Title") now`, "See it now"], [`See (${wiki}) now`, `See (${wiki}) now`]] as const) {
+    const agent = shown(text);
+    assert.equal(agent.querySelector("a")?.getAttribute("href"), wiki, text);
+    assert.equal(agent.textContent, words);
+  }
+  // The text comes from others, so no text may hold the page for long.
+  const started = performance.now();
+  for (const part of ["[a](", "[a](<", "[a](b(", "https://", "https://a(", "(", "[a](()"]) shown(part.repeat(20_000 / part.length));
+  assert.ok(performance.now() - started < 10_000, `${performance.now() - started} ms`);
+});
+
+test("a break of the tunnel keeps the page and the typed text, and only a refusal ends it", { timeout: 30_000 }, async () => {
+  let session = () => new Response("{}", { status: 502 });
+  const page = openPage("guest", "https://host.invalid/guest?share=s1", () => session());
+  // The page waits for some seconds before it connects again. The test does not.
+  const real = page.window.setTimeout.bind(page.window);
+  page.window.setTimeout = (run: () => void) => real(run, 0);
+  const breaks = async () => {
+    const source = page.sources.at(-1)!;
+    source.readyState = 2;
+    source.listeners.get("error")!({});
+    await page.settle();
+  };
+  await breaks();
+  assert.equal(page.sources.length, 2, "the first connection is tried again");
+  page.emit(view());
+  page.emit(snapshot);
+  const box = page.document.querySelector("textarea");
+  box.value = "half a message";
+  for (const answer of [() => new Response("{}", { status: 502 }), (): Response => { throw new TypeError("offline"); }, () => new Response(null, { status: 204 })]) {
+    session = answer;
+    const before: number = page.sources.length;
+    await breaks();
+    assert.equal(page.sources.length, before + 1);
+    page.emit(view());
+    page.emit(snapshot);
+    assert.equal(page.document.querySelector("textarea"), box);
+    assert.equal(box.value, "half a message");
+  }
+  session = () => new Response("{}", { status: 403 });
+  const before = page.sources.length;
+  await breaks();
+  assert.match(page.text(), /The shared chat ended/);
+  assert.equal(page.sources.length, before);
+});
+
+test("a break of the tunnel while the link opens does not ask a guest who joined for the name again", { timeout: 30_000 }, async () => {
+  let status = 502;
+  const page = openPage("guest", "https://host.invalid/guest#s1.signature", () => new Response(null, { status }));
+  const real = page.window.setTimeout.bind(page.window);
+  page.window.setTimeout = (run: () => void) => real(run, 5);
+  await page.settle();
+  assert.equal(page.document.querySelector("#name"), null);
+  status = 204;
+  await page.settle();
+  await page.settle();
+  assert.equal(page.sources.length, 1);
+  assert.equal(page.document.querySelector("#name"), null);
+});
+
 test("a refused link, a page without a link and Hebrew", async () => {
-  const refused = openPage("guest", "https://host.invalid/guest?share=s1", undefined, "he-IL");
+  const refused = openPage("guest", "https://host.invalid/guest?share=s1", () => new Response("{}", { status: 403 }), "he-IL");
   assert.equal(refused.document.documentElement.dir, "rtl");
   refused.sources[0]!.readyState = 2;
   refused.sources[0]!.listeners.get("error")!({});
+  await refused.settle();
   assert.match(refused.text(), /הקישור הזה לא עובד/);
   const empty = openPage("guest", "https://host.invalid/guest#no-signature");
   assert.match(empty.text(), /This link does not work/);

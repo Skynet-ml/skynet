@@ -39,6 +39,15 @@ async function post(path: string, body: FormData | object): Promise<string | nul
   }
 }
 
+/** The time before the page asks again after a break of the tunnel. */
+const RETRY_MS = 3_000;
+
+/** True when the guest is in, false when T3 refuses, and null when the computer of the owner did not answer. */
+async function joined(): Promise<boolean | null> {
+  const status = await fetch(`${GUEST_ROUTE_PREFIX}/session?${share}`).then((response) => response.status, () => null);
+  return status === null || status >= 500 || status === 429 ? null : status < 400;
+}
+
 function askName(secret: string): void {
   const name = el("input", { id: "name", maxLength: GUEST_NAME_MAX_LENGTH, autocomplete: "name", required: true });
   const button = el("button", { type: "submit" }, texts("guest_page.join"));
@@ -79,15 +88,17 @@ function follow(): void {
   ];
   show(notice(texts("guest_page.connecting")));
 
-  const source = new EventSource(`${GUEST_ROUTE_PREFIX}/stream?${share}`);
+  let source: EventSource;
+  let stopped = false;
   const clock = setInterval(() => drawHeader(), 30_000);
   const stop = (...message: Parameters<typeof notice>) => {
+    stopped = true;
     source.close();
     clearInterval(clock);
     for (const { node } of rows.values()) drop(node);
     show(notice(...message));
   };
-  source.addEventListener("message", (message) => {
+  const receive = (message: MessageEvent) => {
     const event = parseStreamEvent(message.data as string);
     if (!event) return;
     if (event.type === "thread" && event.item.kind === "snapshot") {
@@ -97,13 +108,24 @@ function follow(): void {
     }
     state = applyEvent(state, event);
     draw();
-  });
-  source.addEventListener("error", () => {
-    // The browser connects again alone after a lost connection. It stops only when the server refuses.
+  };
+  const connect = () => {
+    if (stopped) return;
+    source = new EventSource(`${GUEST_ROUTE_PREFIX}/stream?${share}`);
+    source.addEventListener("message", receive);
+    source.addEventListener("error", () => void lost());
+  };
+  const lost = async () => {
+    // The browser connects again alone after a lost connection. It stops after an answer that is no stream: a refusal
+    // of T3, or an error page of the tunnel. Only a refusal is the end, so the text that the guest typed stays.
     if (source.readyState !== EventSource.CLOSED) return;
-    if (state.view) stop(texts("guest_page.ended"), texts("guest_page.ended_body"), retry());
+    const refused = (await joined()) === false;
+    if (stopped) return;
+    if (!refused) setTimeout(connect, RETRY_MS);
+    else if (state.view) stop(texts("guest_page.ended"), texts("guest_page.ended_body"), retry());
     else stop(texts("guest_page.invalid"), texts("guest_page.invalid_body"), retry());
-  });
+  };
+  connect();
 
   function drawHeader(): void {
     if (!state.view) return;
@@ -249,8 +271,9 @@ async function open(): Promise<void> {
   if (!credential) return follow();
   show(notice(texts("guest_page.connecting")));
   // A browser that joined before goes back in, also from the used link. Only the name form uses the link.
-  const joined = await fetch(`${GUEST_ROUTE_PREFIX}/session?${share}`).then((response) => response.ok, () => false);
-  if (joined) follow();
+  const answer = await joined();
+  if (answer === null) setTimeout(() => void open(), RETRY_MS);
+  else if (answer) follow();
   else askName(credential);
 }
 void open();

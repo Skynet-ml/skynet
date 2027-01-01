@@ -21,6 +21,7 @@ export {
   htmlRenderThemeFragment, readHtmlRenderContentHeight, readHtmlRenderLinkRequest, type HtmlRenderReference, type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
 export { imageMimeType } from "@t3tools/shared/image";
+export { markdownDestinationHostPath } from "@t3tools/shared/markdownLinks";
 export { buildPairingAppLink, getPairingTokenFromUrl } from "@t3tools/shared/remote";
 export { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 

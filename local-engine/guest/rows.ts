@@ -3,7 +3,7 @@ import { el } from "./dom.ts";
 import { markdown } from "./markdown.ts";
 import {
   GUEST_ATTACHMENT_ROUTE, GUEST_COMMAND_OUTPUT_ROUTE, GUEST_ITEM_ROUTE, GUEST_MEDIA_ROUTE, GUEST_RENDER_ROUTE, GUEST_SHARE_PARAM, HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
-  htmlRenderFitHeight, htmlRenderFromToolItem, htmlRenderHeightFollower, htmlRenderResult, htmlRenderThemeFragment, parseItem, parseOutputFrame, readHtmlRenderContentHeight,
+  htmlRenderFitHeight, htmlRenderFromToolItem, htmlRenderHeightFollower, htmlRenderResult, htmlRenderThemeFragment, markdownDestinationHostPath, parseItem, parseOutputFrame, readHtmlRenderContentHeight,
   readHtmlRenderLinkRequest, sentMessageFromToolItem, type HtmlRenderReference, type HtmlRenderTheme, type OrchestrationV2TurnItem,
 } from "./t3.ts";
 import type { Texts } from "./texts.ts";
@@ -137,7 +137,8 @@ function liveStep(item: Extract<OrchestrationV2TurnItem, { type: "command_execut
 
 export function row(item: OrchestrationV2TurnItem, context: RowContext): HTMLElement | null {
   const { shareId, texts } = context;
-  const image = (path: string) => GUEST_MEDIA_ROUTE + query(shareId, "path", path.replace(/^file:\/\//i, ""));
+  // The server compares this path with the one that the same function of T3 reads from the reply.
+  const image = (path: string) => GUEST_MEDIA_ROUTE + query(shareId, "path", markdownDestinationHostPath(path) ?? path);
   const prose = (text: string, files: ReadonlyArray<File> = []) => (text || files.length ? el("article", { className: "agent" }, markdown(text, image), fileList(files, shareId)) : null);
   if (item.type === "user_message") {
     const guest = item.context?.guest;
