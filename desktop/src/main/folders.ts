@@ -107,6 +107,15 @@ export function rememberPickedFolder(
 }
 
 /**
+ * The folder that the picker shows first, when the page asks for one. Only a
+ * folder in WSL: a path to another computer would make Windows sign in there.
+ */
+export function startFolder(start: unknown): { defaultPath?: string } {
+  const inWsl = typeof start === "string" && /^\\\\wsl(?:\.localhost|\$)\\[^\\/]+(?:\\|$)/i.test(start) && !start.includes("\0");
+  return inWsl ? { defaultPath: start } : {};
+}
+
+/**
  * Let the user pick the path of a settings field, and return it. Return null
  * when the call is not from the app page or the user cancels. The path does
  * not go on the picked-folder list, so a chat gets no access to it.

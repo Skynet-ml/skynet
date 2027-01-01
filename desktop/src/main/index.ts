@@ -12,7 +12,7 @@ import { keepAwake } from "./keep-awake";
 import { setupScreenCapture } from "./screen-capture-electron";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
 import { registerInterfaceScheme, setupCustomFrontend } from "./custom-frontend";
-import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder, startFolder } from "./folders";
 import { setupUsercontent } from "./usercontent";
 import { setupAgentBrowser } from "./agent-browser-electron";
 import { setupAgentComputer } from "./agent-computer-electron";
@@ -1233,9 +1233,9 @@ ipcMain.handle("help:details", (event) =>
 ipcMain.handle("help:clean", (event, text: unknown) =>
   fromAppPage(event) && typeof text === "string" ? cleanForHelp(text, app.getPath("home")) : null,
 );
-ipcMain.handle("folders:pick", async (event) => {
+ipcMain.handle("folders:pick", async (event, start: unknown) => {
   if (!win || !fromAppPage(event)) return null;
-  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
+  const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"], ...startFolder(start) });
   return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
 });
 ipcMain.handle("paths:pick", (event, kind: unknown) => {

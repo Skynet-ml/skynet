@@ -96,7 +96,7 @@ if (window.location.protocol === "file:") {
       },
       helpDetails: (): Promise<HelpDetails | null> => ipcRenderer.invoke("help:details"),
       cleanForHelp: (text: string): Promise<string | null> => ipcRenderer.invoke("help:clean", text),
-      pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
+      pickFolder: (start?: string): Promise<string | null> => ipcRenderer.invoke("folders:pick", start),
       pickPath: (kind: "file" | "folder"): Promise<string | null> => ipcRenderer.invoke("paths:pick", kind),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
       signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),

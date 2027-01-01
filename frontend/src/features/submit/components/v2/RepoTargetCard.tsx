@@ -360,7 +360,8 @@ declare global {
   interface Window {
     skynetDesktop?: {
       /** Open the native folder picker; null when the user cancels. */
-      pickFolder?: () => Promise<string | null>;
+      /** `start` is the folder that shows first. Only a folder in WSL counts. */
+      pickFolder?: (start?: string) => Promise<string | null>;
       /** Open Finder for the path of a settings field; null when the user cancels. */
       pickPath?: (kind: "file" | "folder") => Promise<string | null>;
       /** Make ~/Documents/Skynet/<name>; null when the name is refused or taken. */

@@ -4,7 +4,11 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 
+import { linkedProblemText } from "@/features/computer-links/linked-chats";
+import { openWslFolder, wslSystem } from "@/features/computer-links/wsl-folders";
 import { useEngineOn } from "@/features/devices";
+import { engineCall, EngineError, engineWatch } from "@/features/local-engine";
+import type { SshComputer, SshComputersState } from "@/features/local-engine/types";
 import { desktopFolderBridge, RepoPicker } from "@/features/submit";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -23,13 +27,14 @@ import {
   FolderOpen,
   GitBranch,
   GithubLogo,
+  LinuxLogo,
   Plus,
   X,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
@@ -146,13 +151,42 @@ export function WorkspaceChip({
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(desktopFolderBridge()), []);
 
-  const pickFolder = async () => {
+  const engineOn = useEngineOn();
+  // The Linux systems in WSL whose engine is on. Only the open menu follows them.
+  const [linux, setLinux] = React.useState<readonly SshComputer[]>([]);
+  const followsLinux = menuOpen && engineOn && allowFolder && bridge;
+  React.useEffect(() => {
+    if (!followsLinux) return;
+    return engineWatch<SshComputersState>(
+      "sshComputers",
+      "watch",
+      [],
+      ({ computers }) => setLinux(computers.filter(({ wsl, status }) => wsl && status === "connected")),
+      () => setLinux([]),
+    );
+  }, [followsLinux]);
+
+  const latest = React.useRef(value);
+  React.useLayoutEffect(() => {
+    latest.current = value;
+  });
+  const pickFolder = async (system?: string) => {
     setMenuOpen(false);
     try {
-      const path = await window.skynetDesktop?.pickFolder?.();
-      if (path) onChange({ provider: "local", repository: null, path });
-    } catch {
-      toast.error(msg("submit.v2.repo.folder.pick_failed"));
+      const home = system && (await engineCall<string>("sshComputers", "wslHome", system));
+      const path = await window.skynetDesktop?.pickFolder?.(...(home ? [home] : []));
+      if (!path) return;
+      if (!engineOn || (!system && wslSystem(path) === null)) {
+        onChange({ provider: "local", repository: null, path });
+        return;
+      }
+      const { folder } = await openWslFolder(path, system);
+      // Linux can need seconds to answer. A newer choice of the user stays.
+      if (latest.current === value) onChange({ provider: "local", repository: null, path: folder });
+    } catch (error) {
+      toast.error(
+        error instanceof EngineError ? linkedProblemText(error) : msg("submit.v2.repo.folder.pick_failed"),
+      );
     }
   };
 
@@ -167,7 +201,6 @@ export function WorkspaceChip({
     }
   };
 
-  const engineOn = useEngineOn();
   const [copying, setCopying] = React.useState(false);
   const [cloning, setCloning] = React.useState(false);
   // The clones that this chat started and did not take or see the end of.
@@ -281,6 +314,19 @@ export function WorkspaceChip({
                     <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
                     {msg("agent.workspace.choose_folder")}
                   </button>
+                  {followsLinux && linux.map(({ environmentId, name }) => (
+                    <button
+                      key={environmentId}
+                      type="button"
+                      onClick={() => void pickFolder(environmentId)}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <LinuxLogo className={COMPACT_POPOVER_ICON_CLASS} />
+                      <span className="min-w-0 flex-1 truncate">
+                        {formatMsg("agent.workspace.choose_linux_folder", { name })}
+                      </span>
+                    </button>
+                  ))}
                   <button
                     type="button"
                     onClick={() => void pickImportFolder()}

@@ -192,6 +192,7 @@ import { engineCall } from "@/features/local-engine";
 import { isKnownEngineChat } from "@/features/local-engine/chats";
 import { linkedProblemText } from "@/features/computer-links/linked-chats";
 import { HERE } from "@/features/computer-links/weights";
+import { wslSystem } from "@/features/computer-links/wsl-folders";
 import { ChatHandoff } from "@/features/machine-handoff";
 import { MovedChatDialog } from "@/features/machine-handoff/moved-chat";
 import { cliPolicy, useManagedPolicy, usePolicySummary } from "@/features/managed-policy";
@@ -1468,6 +1469,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       setDraftWorkspace(workspace);
       return;
     }
+    // A chat stays on its computer, and the engine in Windows cannot use this folder.
+    if (engineOn && workspace?.provider === "local" && wslSystem(workspace.path ?? "") !== null) {
+      toast.error(msg("agent.workspace.linux_new_chat"));
+      return;
+    }
     const id = agentConversationId;
     const before = shownWorkspace;
     setWorkspaceOverride({ id, workspace });
@@ -2473,7 +2479,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     isLocalMode() &&
       engineOn &&
       sendCli &&
-      !linksOff &&
+      (!linksOff || wslSystem(localFolder ?? "") !== null) &&
       !webChat &&
       !setupChat &&
       !guestChat &&

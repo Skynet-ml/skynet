@@ -1,5 +1,6 @@
 /*
- * Copies a project to a linked computer from the composer's workspace menu in jsdom, with a fake engine.
+ * Copies a project to a linked computer, and opens a folder in WSL, from the composer's workspace menu in jsdom, with
+ * a fake engine.
  * copy-project.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
@@ -110,8 +111,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   try {
     if (!engine[name]) throw new Error("no answer");
     return Response.json({ result: (await engine[name](...args)) ?? null });
-  } catch {
-    return Response.json({ code: "failed", message: "raw engine text" }, { status: 502 });
+  } catch (error) {
+    const { reason } = error as { reason?: string };
+    return Response.json({ code: "failed", message: "raw engine text", reason }, { status: 502 });
   }
 }) as typeof fetch;
 
@@ -454,4 +456,93 @@ void test("the dialog says why there is nothing to copy, and can load again", as
   } finally {
     await close();
   }
+});
+
+const LINUX = { environmentId: "w1", name: "Ubuntu", wsl: true, host: "Ubuntu", username: null, port: null, status: "connected", problem: null };
+const HOME = "\\\\wsl.localhost\\Ubuntu\\home\\me";
+
+/** The chip with the folder that the window of Windows gives, and the folders that the chat got. */
+async function linuxMenu(picked: string | null, computers: unknown[] = [LINUX]) {
+  const sent: unknown[] = [];
+  const starts: unknown[][] = [];
+  (dom.window as unknown as { skynetDesktop: unknown }).skynetDesktop = {
+    pickFolder: async (...start: unknown[]) => (starts.push(start), picked),
+  };
+  const Chip = () => {
+    const [value, setValue] = React.useState<WorkspaceValue | null>(null);
+    return (
+      <WorkspaceChip value={value} onChange={(next) => (sent.push(next?.path ?? null), setValue(next))} allowFolder chats={[]} />
+    );
+  };
+  const close = await render(<Chip />);
+  await openMenu();
+  await emit("sshComputers/watch", { computers, adding: null, prompt: null });
+  return { sent, starts, close };
+}
+
+void test("the menu opens a folder in each connected Linux system, and a folder of Windows goes there too", async () => {
+  engine = {
+    "sshComputers/wslHome": () => HOME,
+    "sshComputers/openWslFolder": () => ({ environmentId: "w1", name: "Ubuntu", project: "p", folder: "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\code" }),
+  };
+  const off = { ...LINUX, environmentId: "w2", name: "Debian", status: "offline" };
+  const ssh = { ...LINUX, environmentId: "s1", name: "Studio", wsl: false };
+  const { sent, starts, close } = await linuxMenu("C:\\code", [LINUX, off, ssh]);
+  assert.equal(button("Open folder in Debian…"), undefined);
+  assert.equal(button("Open folder in Studio…"), undefined);
+  await press("Open folder in Ubuntu…");
+  assert.deepEqual(starts, [[HOME]], "the window starts in the Linux home folder");
+  assert.deepEqual(last("sshComputers/openWslFolder"), [{ folder: "C:\\code", environmentId: "w1" }]);
+  assert.deepEqual(sent, ["\\\\wsl.localhost\\Ubuntu\\mnt\\c\\code"]);
+  await close();
+});
+
+void test("a WSL folder from the usual window is checked first; a folder of Windows is not", async () => {
+  engine = { "sshComputers/openWslFolder": () => ({ environmentId: "w1", name: "Ubuntu", project: "p", folder: `${HOME}\\app` }) };
+  const linux = await linuxMenu("\\\\wsl$\\Ubuntu\\home\\me\\app");
+  await press("Open folder…");
+  assert.deepEqual(last("sshComputers/openWslFolder"), [{ folder: "\\\\wsl$\\Ubuntu\\home\\me\\app" }]);
+  assert.deepEqual(linux.sent, [`${HOME}\\app`]);
+  await linux.close();
+  const windows = await linuxMenu("C:\\code");
+  await press("Open folder…");
+  assert.equal(last("sshComputers/openWslFolder"), undefined);
+  assert.deepEqual(windows.sent, ["C:\\code"]);
+  await windows.close();
+});
+
+void test("a WSL folder that no engine can use says why, and the chat keeps its project", async () => {
+  const { toast } = await import("react-toastify");
+  const said: unknown[] = [];
+  const real = toast.error;
+  toast.error = ((text: unknown) => said.push(text)) as never;
+  try {
+    for (const reason of ["no_wsl", "not_added", "wsl_offline", "no_folder"]) {
+      engine = { "sshComputers/openWslFolder": () => Promise.reject(Object.assign(new Error(), { reason })) };
+      const { sent, close } = await linuxMenu(`${HOME}\\app`);
+      await press("Open folder…");
+      assert.deepEqual(sent, [], reason);
+      await close();
+    }
+  } finally {
+    toast.error = real;
+  }
+  assert.match(said[0] as string, /has no WSL/);
+  assert.match(said[1] as string, /Add it in Settings/);
+  assert.match(said[2] as string, /does not answer/);
+  assert.match(said[3] as string, /does not have this folder/);
+});
+
+void test("a slow Linux system does not replace a newer choice", async () => {
+  let answer = (_: unknown) => {};
+  engine = { "sshComputers/openWslFolder": () => new Promise((done) => (answer = done)) };
+  const { sent, close } = await linuxMenu(`${HOME}\\app`);
+  await press("Open folder…");
+  (dom.window as unknown as { skynetDesktop: unknown }).skynetDesktop = { pickFolder: async () => "C:\\newer" };
+  await openMenu();
+  await press("Open folder…");
+  await React.act(async () => answer({ environmentId: "w1", name: "Ubuntu", project: "p", folder: `${HOME}\\app` }));
+  await settle();
+  assert.deepEqual(sent, ["C:\\newer"]);
+  await close();
 });
