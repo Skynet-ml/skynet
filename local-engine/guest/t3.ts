@@ -22,7 +22,7 @@ export {
 } from "@t3tools/shared/htmlRender";
 export { imageMimeType } from "@t3tools/shared/image";
 export { markdownDestinationHostPath } from "@t3tools/shared/markdownLinks";
-export { buildPairingAppLink, getPairingTokenFromUrl } from "@t3tools/shared/remote";
+export { buildPairingAppLink, getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 export { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.toCodecJson(GuestStreamEvent)));

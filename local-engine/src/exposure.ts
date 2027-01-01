@@ -7,6 +7,7 @@ import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { LocalChatError } from "./types.ts";
+import { webPortOf } from "./web-port.ts";
 
 export interface ExposureChoice {
   /** T3 listens on every network of this computer, not only on this computer. */
@@ -77,6 +78,7 @@ export class Exposure {
     const first = saved ?? FIRST_PORT;
     for (let port = first; port <= Math.max(LAST_PORT, first); port++) {
       if (!(await isFree(port, LOOPBACK)) || (this.#saved.network && !(await isFree(port, EVERY_NETWORK)))) continue;
+      if (saved === undefined && !(await isFree(webPortOf(port), LOOPBACK))) continue;
       if (saved === undefined) this.#write({ ...this.#saved, port });
       return port;
     }

@@ -1,4 +1,4 @@
-// Make the web pages that T3's server sends: the page of a guest link, the page of a pair link, and one for each other address.
+// Make the web pages that T3's server sends: the page of a guest link, the page of a pair link, the sign-in page of the web screens, and one for each other address.
 // They are Skynet's own pages. T3's web client is not in the bundle.
 import fs from "node:fs";
 import path from "node:path";
@@ -27,7 +27,7 @@ function guestTexts() {
  */
 export async function buildGuestPages(esbuild, out) {
   const { metafile } = await esbuild.build({
-    entryPoints: { "skynet-guest": path.join(source, "guest.ts"), "skynet-pair": path.join(source, "pair.ts"), "skynet-home": path.join(source, "home.ts") },
+    entryPoints: { "skynet-guest": path.join(source, "guest.ts"), "skynet-pair": path.join(source, "pair.ts"), "skynet-browser": path.join(source, "browser.ts"), "skynet-home": path.join(source, "home.ts") },
     outdir: out,
     absWorkingDir: source,
     bundle: true,
@@ -41,7 +41,7 @@ export async function buildGuestPages(esbuild, out) {
   // "<" could close the script element that holds the texts.
   const texts = JSON.stringify(guestTexts()).replaceAll("<", "\\u003c");
   const template = fs.readFileSync(path.join(source, "page.html"), "utf8");
-  for (const [folder, script] of [["", "skynet-home"], ["guest", "skynet-guest"], ["pair", "skynet-pair"]]) {
+  for (const [folder, script] of [["", "skynet-home"], ["guest", "skynet-guest"], ["pair", "skynet-pair"], ["browser", "skynet-browser"]]) {
     fs.mkdirSync(path.join(out, folder), { recursive: true });
     fs.writeFileSync(path.join(out, folder, "index.html"), template.replace("{{script}}", () => script).replace("{{texts}}", () => texts));
   }

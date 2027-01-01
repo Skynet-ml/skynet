@@ -238,6 +238,7 @@ export { SshPasswordPromptError } from "@t3tools/ssh/errors";
 export { buildRemoteLaunchScript, SshEnvironmentManager } from "@t3tools/ssh/tunnel";
 export { extractDistroFromUncPath, isValidDistroName, parseWslDistroList, wslUncPathToLinuxPath } from "@t3tools/desktop/src/wsl/wslPathParsing.ts";
 export { layer as netLayer } from "@t3tools/shared/Net";
+export { manageTailscaleServe } from "@t3tools/tailscale";
 export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
 export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
 export { layer as nodeServicesLayer } from "@effect/platform-node/NodeServices";
