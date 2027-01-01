@@ -666,6 +666,9 @@ def _move_later(client: T3Client, chat_id: str) -> None:
             try:
                 async with changing(chat_id):
                     answer = await client.call("handoff", "proceed", chat_id, _move_step(chat_id, late))
+                    if late and answer == "held":
+                        # The engine cannot read the agent's request, and a go does not help.
+                        answer = await client.call("handoff", "proceed", chat_id, "end")
             except T3EngineError:
                 continue
             if answer == "busy":

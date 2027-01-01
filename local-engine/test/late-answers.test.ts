@@ -293,10 +293,15 @@ function asked(answer: () => unknown = () => new Promise(() => {})) {
   const thread = { ...chat(true), latestUserMessageAt: null as DateTime.Utc | null };
   const card = { id: "ask", type: "handoff_request", handoffStatus: "pending", runId: "run" };
   const run = { id: "run", status: "completed" };
+  /** What T3 does before it answers a read of the request. */
+  const reading: { wait: () => unknown } = { wait: () => {} };
   const made = fake(
     {
       [WS_METHODS.peerLinksList]: () => ({ links: [LINK] }),
-      [ORCHESTRATION.getThreadProjection]: () => ({ runs: [{ ...run }], turnItems: [{ ...card }] }),
+      [ORCHESTRATION.getThreadProjection]: async () => {
+        await reading.wait();
+        return { runs: [{ ...run }], turnItems: [{ ...card }] };
+      },
       [WS_METHODS.threadHandoffStart]: () => {
         const result = answer();
         card.handoffStatus = "accepted";
@@ -308,7 +313,7 @@ function asked(answer: () => unknown = () => new Promise(() => {})) {
   );
   const handoff = createHandoff(made.context);
   const sent = () => made.calls.filter(([method]) => method === WS_METHODS.threadHandoffStart).map(([, input]) => input as { turnItemId?: string });
-  return { thread, card, run, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
+  return { thread, card, run, reading, ...handoff, requests: createRequests(made.context, handoff), sent, moves: () => sent().length };
 }
 
 for (const requestId of [undefined, "ask"]) {
@@ -362,6 +367,79 @@ test("a card that is still open cannot accept a request of a removed turn", asyn
   assert.equal(sent().length, 0);
   close();
 });
+
+for (const gone of ["removed turn", "answered elsewhere"]) {
+  test(`an accepted move that waits ends when its request is no longer open (${gone})`, async () => {
+    const { api, thread, card, run, holds, requests, moves, close } = asked();
+    await api.start("chat", "env", undefined, "ask");
+    assert.equal(await api.proceed("chat", "start"), "busy");
+    if (gone === "removed turn") run.status = "rolled_back";
+    else card.handoffStatus = "declined";
+    const { status, answerable } = await requests.read("chat", "ask");
+    assert.deepEqual([status, answerable], [gone === "removed turn" ? "cancelled" : "declined", false], "no card says that the move goes on");
+    thread.handoffBlocked = false;
+    assert.equal(await api.proceed("chat", "go"), "over");
+    assert.equal(moves(), 0);
+    assert.equal(holds("chat", "ask"), false);
+    close();
+  });
+}
+
+for (const [change, answer] of [["cancel", "over"], ["new move", "busy"], ["new turn", "busy"], ["new message", "over"]] as const) {
+  test(`what happens while T3 reads the request of a move wins (${change})`, async () => {
+    const { api, thread, reading, moves, close } = asked();
+    await api.start("chat", "env", undefined, "ask");
+    thread.handoffBlocked = false;
+    const read = held<void>();
+    reading.wait = () => read.promise;
+    const going = api.proceed("chat", "go");
+    await sleep(0);
+    if (change === "cancel" || change === "new move") await api.cancel("chat");
+    if (change === "new move") await api.start("chat", "env");
+    if (change === "new turn") thread.handoffBlocked = true;
+    if (change === "new message") thread.latestUserMessageAt = DateTime.makeUnsafe(Date.now() + 1000);
+    read.resolve();
+    assert.equal(await going, answer);
+    assert.equal(moves(), 0);
+    close();
+  });
+}
+
+test("a move that T3 refuses because the chat still works goes on later with its request", async () => {
+  let works = true;
+  const { api, thread, card, sent, close } = asked(() => {
+    if (works) throw new LocalChatError("refused", "Background subagents are still working in this thread.");
+    return new Promise(() => {});
+  });
+  await api.start("chat", "env", undefined, "ask");
+  thread.handoffBlocked = false;
+  assert.equal(await api.proceed("chat", "go"), "busy");
+  assert.equal(card.handoffStatus, "pending", "T3 refuses before it takes the request");
+  works = false;
+  assert.equal(await api.proceed("chat", "go"), "busy");
+  assert.deepEqual(sent().map((input) => input.turnItemId), ["ask", "ask"]);
+  close();
+});
+
+for (const failure of ["error", "no answer"]) {
+  test(`a move is held while T3 does not tell the state of its request (${failure})`, async (t) => {
+    const { api, thread, reading, moves, close } = asked();
+    await api.start("chat", "env", undefined, "ask");
+    thread.handoffBlocked = false;
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    reading.wait = () => {
+      if (failure === "error") throw new LocalChatError("disconnected", "Gone.");
+      return new Promise(() => {});
+    };
+    const going = api.proceed("chat", "go");
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(10_000);
+    assert.equal(await going, "held");
+    assert.equal(moves(), 0);
+    assert.equal(await api.proceed("chat", "end"), "over");
+    close();
+  });
+}
 
 for (const [status, runStatus] of [["pending", "completed"], ["declined", "completed"], ["pending", "rolled_back"]] as const) {
   test(`another try after a refusal keeps the agent's request only while it is open (${status}, turn ${runStatus})`, async () => {

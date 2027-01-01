@@ -3933,7 +3933,7 @@ export interface HandoffApi {
   retry(chatId: string): Promise<void>;
   /**
    * The chat leaves with the permission mode that it has then, so the caller first checks that mode, and no move begins without it.
-   * `busy`: ask again, the chat works or moves. `held`: the chat is free and waits for a `go`. `over`: nothing waits.
+   * `busy`: ask again, the chat works or moves. `held`: the chat is free and waits for a `go`, or T3 does not tell whether the agent's request is still open. `over`: nothing waits.
    * With `start`, a refusal of an agent's request has a `HandoffFailure` in `reason`.
    */
   proceed(chatId: string, step: HandoffStep): Promise<"busy" | "held" | "over">;

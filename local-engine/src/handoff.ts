@@ -42,6 +42,9 @@ const STILL_WORKS = /is running a turn|Background subagents are still working/;
 
 const failureOf = (message: string): HandoffFailure => FAILURES.find(([words]) => words.test(message))?.[1] ?? "unknown";
 
+/** The caller keeps the mode of the chat locked while it waits, so a T3 that does not answer must not hold it for long. */
+const READ_TIMEOUT_MS = 10_000;
+
 const readLinks = ({ connection }: Context) => connection.call(WS_METHODS.peerLinksList, {});
 
 export function createHandoff(context: Context): HeldRequests & { readonly api: HandoffApi; close(): void } {
@@ -163,8 +166,8 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
     }
   }
 
-  async function proceed(chatId: string, step: HandoffStep): Promise<"busy" | "held" | "over"> {
-    await shell.ready();
+  /** Why a move cannot begin now, or the move. */
+  function free(chatId: string): "busy" | "over" | Extract<Own, { readonly phase: "waiting" }> {
     // The caller can lose the answer of a start that still adds its move.
     if (starting.has(chatId)) return "busy";
     const move = own.get(chatId);
@@ -184,12 +187,46 @@ export function createHandoff(context: Context): HeldRequests & { readonly api: 
       return "over";
     }
     if (thread.handoffBlocked || refused.get(chatId) === thread) return "busy";
+    return move;
+  }
+
+  /** Whether T3 still waits for the answer to the request. Undefined when T3 does not tell. */
+  async function isOpen(chatId: string, requestId: string): Promise<boolean | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        readAgentRequest(context, chatId, requestId).then(({ status }) => status === "pending"),
+        new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), READ_TIMEOUT_MS))),
+      ]);
+    } catch (error) {
+      return error instanceof LocalChatError && error.code === "not_found" ? false : undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function proceed(chatId: string, step: HandoffStep): Promise<"busy" | "held" | "over"> {
+    await shell.ready();
+    const move = free(chatId);
+    if (typeof move === "string") return move;
     const { phase: _phase, name, ...target } = move;
     if (step === "end") {
       set(chatId, { ...target, name, phase: "failed", reason: "unknown" });
       return "over";
     }
     if (step !== "start" && step !== "go") return "held";
+    if (move.request) {
+      // A rewind can remove the turn that asked. T3 refuses a chat that still works before it takes the request, so a move that waits again has an open one.
+      const open = await isOpen(chatId, move.request.id);
+      const now = free(chatId);
+      if (typeof now === "string") return now;
+      if (now !== move) return "busy";
+      if (open === undefined) return "held";
+      if (!open) {
+        set(chatId, undefined);
+        return "over";
+      }
+    }
     refused.delete(chatId);
     begin(chatId, target, name);
     if (move.request) {

@@ -1149,6 +1149,30 @@ async def test_a_move_that_is_held_too_long_does_not_hang(
     await _tries_end()
 
 
+@pytest.mark.usefixtures("quick")
+async def test_a_move_whose_request_cannot_be_read_does_not_hang(
+    modes: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine holds such a move also after a go, so the move ends with a reason."""
+    monkeypatch.setattr(own_modes, "_HELD_SECONDS", 0.05)
+    real = modes.client.call
+
+    async def call(group: str, method: str, *args: Any) -> Any:
+        """Hold the move for each step that would begin it."""
+        if method == "proceed" and modes.waits and args[1] in ("start", "go"):
+            return "held"
+        return await real(group, method, *args)
+
+    modes.client.call = call
+    await own_modes.move(modes.client, "start", "c1", "other")
+    try:
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(task for task in own_modes._tasks if task.get_name().startswith("move ")))
+    finally:
+        modes.client.closed = True
+    assert modes.moved == ["ended"]
+
+
 async def test_an_engine_start_does_not_drop_the_debt_of_a_copy_on_its_way(modes: SimpleNamespace) -> None:
     """The page can copy a chat while a new engine still gets the stored modes."""
     own_modes.remember("c1", SUPERVISED, FULL, "m1")

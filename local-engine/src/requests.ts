@@ -26,8 +26,8 @@ export function createRequests(context: Context, moves: HeldRequests): RequestsA
   return {
     async read(chatId, requestId) {
       const request = await readAgentRequest(context, chatId, requestId);
-      // T3 gets the yes only when the chat is free.
-      return moves.holds(chatId, requestId) ? { ...request, status: "accepted", answerable: false } : request;
+      // T3 gets the yes only when the chat is free. A request that ended in the meantime stays ended.
+      return request.status === "pending" && moves.holds(chatId, requestId) ? { ...request, status: "accepted", answerable: false } : request;
     },
 
     saveSecret(chatId, requestId, values) {
