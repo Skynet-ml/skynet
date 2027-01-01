@@ -881,6 +881,12 @@ void test("the WSL-only row shows only where it can work, and a lost WSL can be 
     await act(async () => view.unmount());
     view = createRoot(host);
   }
+  wslApp({ ...WSL, wslOnly: true, available: false, managed: true });
+  await open();
+  assert.match(text(), /An organization manages this computer/);
+  assert.equal(button(ONLY), undefined);
+  await act(async () => view.unmount());
+  view = createRoot(host);
   const sent = wslApp({ ...WSL, wslOnly: true, available: false, distros: [] });
   await open();
   assert.match(text(), /WSL is not available, so the engine runs in Windows now/);

@@ -79,7 +79,7 @@ import {
 } from "./updater";
 import { canInstall } from "./update-state";
 import { sendTrackpadScrolls } from "./trackpad-scroll";
-import { findWsl, setupWslEngine, toWslUnc } from "./wsl-engine";
+import { findWsl, isManagedWindows, setupWslEngine, toWslUnc } from "./wsl-engine";
 import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
@@ -1266,6 +1266,7 @@ const wslEngine = setupWslEngine({
   stateDir: localStateDir,
   resourcesDir,
   find: findWsl,
+  managed: isManagedWindows,
   tell: async (title, detail) => {
     await dialog.showMessageBox({ type: "warning", message: title, detail });
   },

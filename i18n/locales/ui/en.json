@@ -8122,6 +8122,7 @@
   "computer_links.wsl_only.title": "Run chats only in Linux (WSL)",
   "computer_links.wsl_only.hint": "The chat engine runs in Linux and not in Windows. Skynet restarts the engine when this changes.",
   "computer_links.wsl_only.unavailable": "WSL is not available, so the engine runs in Windows now. Switch to Windows to clear this choice.",
+  "computer_links.wsl_only.managed": "An organization manages this computer, or Skynet could not check that. The engine runs in Windows now. Switch to Windows to clear this choice.",
   "computer_links.wsl_only.windows": "Switch to Windows",
   "computer_links.wsl_only.confirm.linux": "Run chats only in Linux?",
   "computer_links.wsl_only.confirm.windows": "Run chats in Windows again?",

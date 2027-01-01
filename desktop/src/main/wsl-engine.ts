@@ -242,6 +242,40 @@ export async function findWsl(platform?: Platform, program = systemProgram("wsl.
   return readable && !services.includes(true) ? null : openWsl(program);
 }
 
+/** Where T3 looks for the policy file of Windows (`managedPolicyPath`). The name is fixed there too. */
+const WINDOWS_POLICY_FILE = "C:\\Program Files\\T3Code\\policy.json";
+const WINDOWS_POLICIES = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies";
+
+/**
+ * Whether an administrator manages this Windows computer. As in T3 (`DesktopWslEnvironment.makeIsAvailable`): a server
+ * in WSL reads the policy of Linux and never this one, so any policy here keeps the engine out of WSL.
+ * It throws when the answer is not sure.
+ */
+export async function isManagedWindows(registry = systemProgram("reg.exe"), file = WINDOWS_POLICY_FILE): Promise<boolean> {
+  try {
+    await fs.promises.lstat(file);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  const query = async (...args: string[]) =>
+    (await run(registry, ["query", ...args, "/reg:64"], { ms: LIST_MS }))
+      .toString("latin1")
+      .split(/\r?\n/)
+      .map((line) => line.trim().toLowerCase())
+      .filter(Boolean);
+  // `reg.exe` gives the same code for a missing key and for one that it cannot read, so only the list of its parent shows that a key is missing.
+  let key = WINDOWS_POLICIES;
+  for (const name of ["T3Tools", "T3Code"]) {
+    const children = await query(key);
+    key = `${key}\\${name}`;
+    if (!children.includes(key.toLowerCase())) return false;
+  }
+  // Group Policy can leave these keys empty when a policy goes away. Each other line is a value or an unknown key.
+  const empty = [key, `${key}\\Clients`, `${key}\\AllowedDrivers`].map((name) => name.toLowerCase());
+  return (await query(key, "/s")).some((line) => !empty.includes(line));
+}
+
 /** Puts the engine in the distribution and finds what its start needs. */
 export async function prepareWslEngine(wsl: Wsl | null, wanted: string | null, resourcesDir: string, log: (line: string) => void): Promise<WslStart> {
   const later = (message: string): WslStart => ({ ok: false, keep: true, message });
@@ -272,6 +306,8 @@ export interface WslEngineOptions {
   stateDir: string;
   resourcesDir: string;
   find: () => Promise<Wsl | null>;
+  /** Whether an administrator manages this computer. An error counts as yes. */
+  managed: () => Promise<boolean>;
   /** Shows a message and waits until the user closes it. */
   tell: (title: string, detail: string) => Promise<void>;
   restart: () => void;
@@ -289,7 +325,7 @@ export interface WslEngine {
   close(): void;
 }
 
-export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, find, tell, restart, log }: WslEngineOptions): WslEngine {
+export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, find, managed, tell, restart, log }: WslEngineOptions): WslEngine {
   const file = path.join(stateDir, SETTINGS_FILE);
   const failedFile = path.join(stateDir, WSL_FAILED_FILE);
   let wsl: Wsl | null = null;
@@ -297,6 +333,14 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
   /** The engine in WSL did not start in this launch, so Windows runs it until the next one. */
   let gaveUp = false;
 
+  const isManaged = async (): Promise<boolean> => {
+    try {
+      return await managed();
+    } catch (err) {
+      log(`wsl engine: the policy of this computer cannot be read: ${err instanceof Error ? err.message : String(err)}`);
+      return true;
+    }
+  };
   const read = (): WslSettings => {
     try {
       const saved = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<WslSettings> | null;
@@ -312,11 +356,12 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
     fs.renameSync(part, file);
   };
   const state = async () => {
-    const found = await find();
+    const [found, policy] = await Promise.all([find(), isManaged()]);
     return {
       ...read(),
+      managed: policy,
       // Without the Linux engine in this app there is nothing to run there.
-      available: found !== null && fs.existsSync(path.join(resourcesDir, "wsl", WSL_RUNTIME)),
+      available: !policy && found !== null && fs.existsSync(path.join(resourcesDir, "wsl", WSL_RUNTIME)),
       distros: found ? await found.distros().catch(() => []) : [],
       running: running?.distro ?? null,
     };
@@ -342,6 +387,8 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
     const next = { ...before };
     if (typeof wslOnly === "boolean") next.wslOnly = wslOnly;
     if (distro === null || isDistroName(distro)) next.distro = distro;
+    // The way back to Windows needs no policy, so it always works.
+    if (next.wslOnly && (await isManaged())) return null;
     write(next);
     if (next.wslOnly !== before.wslOnly || (next.wslOnly && next.distro !== before.distro)) {
       gaveUp = false;
@@ -356,8 +403,12 @@ export function setupWslEngine({ ipcMain, fromAppPage, stateDir, resourcesDir, f
       fs.rmSync(failedFile, { force: true });
       const settings = read();
       if (!settings.wslOnly || gaveUp) return {};
-      wsl = await find();
-      const start = await prepareWslEngine(wsl, settings.distro, resourcesDir, log);
+      // The policy can be newer than the setting.
+      const policy = await isManaged();
+      wsl = policy ? null : await find();
+      const start: WslStart = policy
+        ? { ok: false, keep: true, message: "An organization manages this computer, or Skynet cannot read its policy. WSL does not follow that policy." }
+        : await prepareWslEngine(wsl, settings.distro, resourcesDir, log);
       if (!start.ok) {
         log(`wsl engine: ${start.message}`);
         if (!start.keep) write({ wslOnly: false, distro: null });

@@ -3127,6 +3127,7 @@ export type MessageKey =
   | "computer_links.wsl_only.consent.chats"
   | "computer_links.wsl_only.consent.install"
   | "computer_links.wsl_only.hint"
+  | "computer_links.wsl_only.managed"
   | "computer_links.wsl_only.title"
   | "computer_links.wsl_only.unavailable"
   | "computer_links.wsl_only.windows"

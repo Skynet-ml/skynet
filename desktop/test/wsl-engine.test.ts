@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fromWslUnc, openWsl, parseDistros, prepareWslEngine, setupWslEngine, toWslUnc, WSL_FAILED_FILE, type Wsl } from "../src/main/wsl-engine";
+import { fromWslUnc, isManagedWindows, openWsl, parseDistros, prepareWslEngine, setupWslEngine, toWslUnc, WSL_FAILED_FILE, type Wsl } from "../src/main/wsl-engine";
 
 const LIST = "  NAME            STATE           VERSION\r\n* Ubuntu-24.04    Running         2\r\n  My Distro       Stopped         2\r\n";
 
@@ -173,8 +173,56 @@ describe.skipIf(process.platform === "win32")("the engine in the distribution", 
   });
 });
 
+describe.skipIf(process.platform === "win32")("the policy of the Windows computer", () => {
+  const TOP = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies";
+  const KEY = `${TOP}\\T3Tools\\T3Code`;
+
+  /** A `reg.exe` that lists these keys with their lines, and fails for each other key. */
+  function registry(keys: Record<string, string[]>): string {
+    const cases = Object.entries(keys).map(([key, lines], index) => {
+      fs.writeFileSync(path.join(dir, `key${index}`), `\r\n${lines.join("\r\n")}\r\n`);
+      return `'${key}') cat "${dir}/key${index}" ;;`;
+    });
+    return program("reg.exe", `case "$*" in *" /reg:64") ;; *) exit 1 ;; esac\ncase "$2" in\n${cases.join("\n")}\n*) exit 1 ;;\nesac`);
+  }
+  const check = (keys: Record<string, string[]>, file = path.join(dir, "policy.json")) => isManagedWindows(registry(keys), file);
+  const parents = { [TOP]: [`${TOP}\\Microsoft`, `${TOP}\\T3Tools`], [`${TOP}\\T3Tools`]: [KEY] };
+
+  it("finds none when the list of a parent key does not name it", async () => {
+    expect(await check({ [TOP]: [`${TOP}\\Microsoft`] })).toBe(false);
+    expect(await check({ ...parents, [`${TOP}\\T3Tools`]: [`${TOP}\\T3Tools\\Other`] })).toBe(false);
+  });
+
+  it("finds the policy in the registry", async () => {
+    expect(await check({ ...parents, [KEY]: [KEY, "    Policy    REG_SZ    {}"] })).toBe(true);
+    expect(await check({ ...parents, [KEY]: [`${KEY}\\Clients`, "    desktop    REG_DWORD    0x1"] })).toBe(true);
+    expect(await check({ ...parents, [KEY]: [`${KEY}\\Later`] })).toBe(true);
+  });
+
+  it("takes the empty keys that Group Policy leaves as no policy", async () => {
+    expect(await check({ ...parents, [KEY]: [`${KEY}\\Clients`, `${KEY}\\AllowedDrivers`] })).toBe(false);
+  });
+
+  it("gives no answer when the registry or the file cannot be read", async () => {
+    await expect(check({})).rejects.toThrow();
+    await expect(check({ [TOP]: parents[TOP]! })).rejects.toThrow();
+    await expect(check(parents)).rejects.toThrow();
+    fs.writeFileSync(path.join(dir, "blocked"), "");
+    await expect(check({ [TOP]: [] }, path.join(dir, "blocked", "policy.json"))).rejects.toThrow();
+  });
+
+  it("finds the policy file, also a damaged one or a link to nothing", async () => {
+    const file = path.join(dir, "policy.json");
+    fs.writeFileSync(file, "{");
+    expect(await check({ [TOP]: [] }, file)).toBe(true);
+    fs.rmSync(file);
+    fs.symlinkSync(path.join(dir, "none"), file);
+    expect(await check({ [TOP]: [] }, file)).toBe(true);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("the setting", () => {
-  function setup(trusted = true) {
+  function setup(trusted = true, managed = async () => false) {
     const handlers = new Map<string, (event: unknown, change?: unknown) => Promise<Record<string, unknown> | null>>();
     const restart = vi.fn();
     const tell = vi.fn(async () => {});
@@ -185,6 +233,7 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
       stateDir,
       resourcesDir: resources,
       find: async () => openWsl(path.join(dir, "bin", "wsl.exe")),
+      managed: () => managed(),
       tell,
       restart,
       log: () => {},
@@ -238,6 +287,44 @@ describe.skipIf(process.platform === "win32")("the setting", () => {
     const { engine, set, stateDir } = setup(false);
     expect(await set({ wslOnly: true })).toBeNull();
     expect(fs.existsSync(path.join(stateDir, "wsl-engine.json"))).toBe(false);
+    engine.close();
+  });
+
+  const policies: Array<[string, () => Promise<boolean>]> = [
+    ["a policy", async () => true],
+    ["a policy that cannot be read", async () => Promise.reject(new Error("denied"))],
+  ];
+  it.each(policies)("does not run on a computer with %s", async (_name, managed) => {
+    fakeWsl();
+    archive();
+    const { engine, restart, stateDir, state, set } = setup(true, managed);
+    expect(await state()).toMatchObject({ available: false, managed: true });
+    expect(await set({ wslOnly: true })).toBeNull();
+    expect(fs.existsSync(path.join(stateDir, "wsl-engine.json"))).toBe(false);
+    expect(restart).not.toHaveBeenCalled();
+    expect(await engine.env()).toEqual({});
+    engine.close();
+  });
+
+  it.each(policies)("obeys %s that came after the setting, and can go back to Windows", async (_name, managed) => {
+    fakeWsl();
+    archive();
+    let now: () => Promise<boolean> = async () => false;
+    const { engine, restart, tell, state, set } = setup(true, () => now());
+    await set({ wslOnly: true });
+    expect(await engine.env()).toMatchObject({ SKYNET_ENGINE_WSL_DISTRO: "Ubuntu-24.04" });
+    now = managed;
+    fs.rmSync(path.join(dir, "calls"));
+    expect(await engine.env()).toEqual({});
+    expect(engine.runtime()).toBeNull();
+    expect(tell).toHaveBeenCalledWith("The WSL engine is unavailable", expect.stringContaining("organization"));
+    // Nothing ran in Linux.
+    expect(fs.existsSync(path.join(dir, "calls"))).toBe(false);
+    expect(await set({ distro: "My Distro" })).toBeNull();
+    expect(await state()).toMatchObject({ wslOnly: true, distro: null, available: false, running: null });
+    restart.mockClear();
+    expect(await set({ wslOnly: false })).toMatchObject({ wslOnly: false });
+    expect(restart).toHaveBeenCalledTimes(1);
     engine.close();
   });
 

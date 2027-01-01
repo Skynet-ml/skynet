@@ -26,6 +26,8 @@ interface WslEngineState {
   /** Null for the default one. */
   distro: string | null;
   available: boolean;
+  /** The policy of an organization, or one that cannot be read, keeps the engine in Windows. */
+  managed: boolean;
   distros: readonly WslDistro[];
 }
 interface WslEngineBridge {
@@ -120,7 +122,13 @@ export function WslOnly() {
         inline
         icon={Desktop}
         label={msg("computer_links.wsl_only.title")}
-        description={msg(available ? "computer_links.wsl_only.hint" : "computer_links.wsl_only.unavailable")}
+        description={msg(
+          available
+            ? "computer_links.wsl_only.hint"
+            : state.managed
+              ? "computer_links.wsl_only.managed"
+              : "computer_links.wsl_only.unavailable",
+        )}
       >
         {available ? (
           <Switch

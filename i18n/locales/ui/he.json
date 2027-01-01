@@ -8122,6 +8122,7 @@
   "computer_links.wsl_only.title": "הרצת צ'אטים רק בלינוקס (WSL)",
   "computer_links.wsl_only.hint": "מנוע הצ'אט רץ בלינוקס ולא ב-Windows. שינוי כאן מפעיל את המנוע מחדש.",
   "computer_links.wsl_only.unavailable": "WSL לא זמין, ולכן המנוע רץ עכשיו ב-Windows. חזרו ל-Windows כדי לבטל את הבחירה.",
+  "computer_links.wsl_only.managed": "ארגון מנהל את המחשב הזה, או ש-Skynet לא הצליח לבדוק זאת. המנוע רץ עכשיו ב-Windows. חזרו ל-Windows כדי לבטל את הבחירה.",
   "computer_links.wsl_only.windows": "חזרה ל-Windows",
   "computer_links.wsl_only.confirm.linux": "להריץ צ'אטים רק בלינוקס?",
   "computer_links.wsl_only.confirm.windows": "להריץ שוב צ'אטים ב-Windows?",
