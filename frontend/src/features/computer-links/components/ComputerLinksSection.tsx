@@ -189,7 +189,7 @@ function Links({ refused }: { refused: boolean }) {
             computer && (
               <>
                 {canUse(computer) && chatsButton(computer)}
-              {canUse(computer) && workButtons(computer)}
+                {canUse(computer) && workButtons(computer)}
                 {portsButton(computer)}
               </>
             )
