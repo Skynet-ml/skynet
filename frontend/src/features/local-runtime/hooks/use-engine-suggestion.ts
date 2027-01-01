@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { engineCall, engineWatch, isEngineChat, watchEngineChats } from "@/features/local-engine";
+import { engineCall, isEngineChat, keepEngineWatch, watchEngineChats } from "@/features/local-engine";
 
 interface EngineSuggestion {
   readonly turnId: string;
@@ -29,7 +29,7 @@ export function useEngineSuggestion(chatId: string | null, on: boolean): { inEng
   const [held, setHeld] = React.useState<{ chatId: string; text: string } | null>(null);
   React.useEffect(() => {
     if (!inEngine || !chatId) return;
-    return engineWatch<EngineSuggestion | null>(
+    return keepEngineWatch<EngineSuggestion | null>(
       "suggestions",
       "watch",
       [chatId],

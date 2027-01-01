@@ -5,7 +5,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import { noteEngineChat } from "@/features/local-engine/chats";
 import {
   EngineGitCard,
@@ -44,7 +44,7 @@ export function HeaderGitActions({ chatId, onOpenPull }: { chatId: string; onOpe
   const [repositories, setRepositories] = React.useState<readonly RepositoryGitStatus[]>([]);
   React.useEffect(
     () =>
-      engineWatch<readonly RepositoryGitStatus[]>("git", "watchRepositories", [chatId], setRepositories, (error) => {
+      keepEngineWatch<readonly RepositoryGitStatus[]>("git", "watchRepositories", [chatId], setRepositories, (error) => {
         // A lost connection comes back. After another error, old steps must not stay.
         if (error.code !== "disconnected") setRepositories([]);
       }),

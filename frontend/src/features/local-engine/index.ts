@@ -6,6 +6,7 @@ export {
   engineStatus,
   engineWatch,
   forkEngineChat,
+  keepEngineWatch,
   openEngineSession,
   startEngineTurn,
   type EngineForkInput,

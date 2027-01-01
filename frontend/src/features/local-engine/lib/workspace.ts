@@ -1,7 +1,7 @@
 /** Where a new engine chat works, and the start of its worktree. */
 import * as React from "react";
 import type { Workspace, WorktreeSetupProgress } from "../types";
-import { engineWatch, type EngineError } from "./client";
+import { type EngineError, keepEngineWatch } from "./client";
 
 /** The parts of Skynet's `ChatWorkspace` that name the work folder. */
 export interface FolderChoice {
@@ -36,7 +36,7 @@ export function useWorktreeProgress(chatId: string | null): WorktreeSetupProgres
   const [read, setRead] = React.useState<{ chatId: string; state: WorktreeSetupProgress } | null>(null);
   React.useEffect(() => {
     if (!chatId) return;
-    return engineWatch<WorktreeSetupProgress>(
+    return keepEngineWatch<WorktreeSetupProgress>(
       "worktrees",
       "watchSetup",
       [chatId],

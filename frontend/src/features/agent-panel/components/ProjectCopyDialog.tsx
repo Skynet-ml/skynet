@@ -4,7 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 
 import { LINKS_EVENT } from "@/features/computer-links/linked-chats";
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import type {
   ProjectCopy,
   ProjectCopyAddress,
@@ -105,7 +105,7 @@ export function ProjectCopies({
   React.useEffect(() => {
     if (!follow) return;
     // The stream starts again by itself. The dialog's own calls show each failure.
-    return engineWatch<readonly ProjectCopy[]>("projectCopies", "watch", [], setCopies, () => {});
+    return keepEngineWatch<readonly ProjectCopy[]>("projectCopies", "watch", [], setCopies, () => {});
   }, [follow]);
 
   // A new chat can start there as soon as the project is there.

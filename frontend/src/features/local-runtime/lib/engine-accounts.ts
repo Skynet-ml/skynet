@@ -2,7 +2,7 @@
  * The accounts of the local chat engine. Skynet's account list stays the list that the user edits:
  * `syncEngineAccounts` gives it to the engine, which reads each sign-in from the account's own folder.
  */
-import { engineCall, engineStatus } from "@/features/local-engine";
+import { engineCall, engineStatus, type EngineStatus } from "@/features/local-engine";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { PROVIDERS_CHANGED_EVENT } from "./add-provider";
@@ -71,6 +71,17 @@ export function engineAccountId(provider: string, account: string | null = FIRST
 
 const START_POLL_MS = 2_000;
 let awaitingStart = false;
+let wasDown = false;
+
+/** Tell the lists and the watches one time when an engine that did not run runs. */
+function noteState(state: EngineStatus["state"]): void {
+  if (state !== "ready") {
+    wasDown = true;
+  } else if (wasDown) {
+    wasDown = false;
+    window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
+  }
+}
 
 /** The lists read at the app's start come from Skynet alone, so they load once more when the engine is up. */
 async function reloadAfterStart(): Promise<void> {
@@ -82,7 +93,7 @@ async function reloadAfterStart(): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
       state = (await engineStatus()).state;
     }
-    if (state === "ready") window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
+    noteState(state);
   } catch {
     // The next list asks for the state again.
   } finally {
@@ -95,6 +106,7 @@ export async function engineReady(): Promise<boolean> {
   if (!isLocalMode()) return false;
   try {
     const { state } = await engineStatus();
+    noteState(state);
     if (state === "starting") void reloadAfterStart();
     return state === "ready";
   } catch {

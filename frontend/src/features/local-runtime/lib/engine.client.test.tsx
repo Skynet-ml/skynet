@@ -10,7 +10,7 @@ Object.assign(dom.window, {
 // The CLI icons ask for the colour scheme when they load.
 const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 Object.assign(dom.window, { matchMedia });
-Object.assign(globalThis, { matchMedia, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement });
+Object.assign(globalThis, { matchMedia, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Event: dom.window.Event });
 
 type Line = Record<string, unknown>;
 let state = "ready";

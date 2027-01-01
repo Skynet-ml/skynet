@@ -8,7 +8,7 @@ import {
   getWorktreeSettings,
   worktreeOptions,
 } from "@/shared/lib/api";
-import { engineCall, engineWatch } from "@/features/local-engine";
+import { engineCall, keepEngineWatch } from "@/features/local-engine";
 import type { FolderBranch } from "@/features/local-engine/types";
 import {
   engineReady,
@@ -53,14 +53,15 @@ function useFolderBranch(folder: string | null, onChange: () => void) {
   React.useEffect(() => {
     if (!folder || !isLocalMode()) return;
     let seen: string | null = null;
-    let stop: (() => void) | null = null;
+    let ended = false;
     // Without the engine the branch stays as the last read gave it.
-    const open = () => {
-      stop ??= engineWatch<FolderBranch>(
+    const open = () =>
+      keepEngineWatch<FolderBranch>(
         "git",
         "watchBranch",
         [folder],
         (branch) => {
+          ended = false;
           const now = JSON.stringify(branch);
           if (seen !== null && seen !== now) onChange();
           seen = now;
@@ -68,26 +69,26 @@ function useFolderBranch(folder: string | null, onChange: () => void) {
         ({ code, reason }) => {
           // A lost connection comes back by itself.
           if (code === "disconnected" && reason !== "off" && reason !== "failed") return;
-          stop = null;
+          ended = true;
         },
       );
-    };
-    open();
+    let stop = open();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = () => {
       if (document.visibilityState === "hidden") return;
-      open();
+      if (ended) {
+        ended = false;
+        stop();
+        stop = open();
+      }
       clearTimeout(timer);
       timer = setTimeout(() => void engineCall("git", "refreshBranch", folder).catch(() => {}), REFRESH_WAIT_MS);
     };
-    // An engine that was off or failed can run again.
-    window.addEventListener(PROVIDERS_CHANGED_EVENT, open);
     window.addEventListener("focus", ask);
     document.addEventListener("visibilitychange", ask);
     return () => {
-      stop?.();
+      stop();
       clearTimeout(timer);
-      window.removeEventListener(PROVIDERS_CHANGED_EVENT, open);
       window.removeEventListener("focus", ask);
       document.removeEventListener("visibilitychange", ask);
     };

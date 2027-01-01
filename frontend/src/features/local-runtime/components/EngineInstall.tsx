@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { engineCall, engineWatch, type CliInstall } from "@/features/local-engine";
+import { type CliInstall, engineCall, keepEngineWatch } from "@/features/local-engine";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 import { TaskProgress } from "@/shared/ui/task-progress";
@@ -57,7 +57,7 @@ export function EngineInstall({
   }, []);
   React.useEffect(
     () =>
-      engineWatch<CliInstall>("providers", "watchInstall", [account], take, () => setLost(true)),
+      keepEngineWatch<CliInstall>("providers", "watchInstall", [account], take, () => setLost(true)),
     [account, take],
   );
 

@@ -1,4 +1,4 @@
-import { engineWatch } from "@/features/local-engine";
+import { keepEngineWatch } from "@/features/local-engine";
 
 /** Null means: any repository, or any pull request of it. */
 interface Change {
@@ -33,7 +33,7 @@ export function onPullChange(
   };
   listeners.add(listener);
   // The stream connects again by itself. Without it, the screen still reads on open and after a change.
-  stop ??= engineWatch<Change>("pullReviews", "watch", [], (change) => tellPullChange(change), () => {});
+  stop ??= keepEngineWatch<Change>("pullReviews", "watch", [], (change) => tellPullChange(change), () => {});
   return () => {
     clearTimeout(timer);
     listeners.delete(listener);

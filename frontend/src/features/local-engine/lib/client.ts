@@ -1,6 +1,7 @@
 /** Calls the local chat engine through Skynet's own backend. The browser never sees the engine's address or token. */
 import { apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { PROVIDERS_CHANGED_EVENT } from "@/shared/lib/providers-changed";
 import type { InteractionMode, McpSwitches, ModelChoice, PermissionMode, SendInput, Workspace } from "../types";
 
 const FIRST_WAIT_MS = 500;
@@ -206,6 +207,32 @@ export function engineWatch<T>(
     }
   })();
   return () => controller.abort();
+}
+
+/**
+ * `engineWatch` that also opens again when an engine that was off or failed runs again.
+ * It stays closed after any other final error.
+ */
+export function keepEngineWatch<T>(
+  group: string,
+  method: string,
+  args: readonly unknown[],
+  onValue: (value: T) => void,
+  onError: (error: EngineError) => void,
+): () => void {
+  let stop: (() => void) | null = null;
+  const open = () => {
+    stop ??= engineWatch<T>(group, method, args, onValue, (error) => {
+      if (error.code === "disconnected" && (error.reason === "off" || error.reason === "failed")) stop = null;
+      onError(error);
+    });
+  };
+  open();
+  window.addEventListener(PROVIDERS_CHANGED_EVENT, open);
+  return () => {
+    window.removeEventListener(PROVIDERS_CHANGED_EVENT, open);
+    stop?.();
+  };
 }
 
 /** `end` is the last event. It has an error when the session did not end by itself. */

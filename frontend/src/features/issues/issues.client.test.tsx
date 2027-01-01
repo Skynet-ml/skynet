@@ -79,6 +79,7 @@ const { ToastContainer } = await import("react-toastify");
 const { noteEngineChat } = await import("@/features/local-engine/chats");
 const { msg } = await import("@/shared/lib/messages");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { ChatIssues, IssuesPage, IssueTrackersSection, OpenIssue } = await import("./index");
 
 // Radix scrolls to the chosen item; jsdom cannot scroll.
@@ -491,6 +492,21 @@ void test("the chat header opens the linked issue, and shows nothing without one
   await mount(header("cloud"), { watchLinks: () => [link(1)] });
   assert.equal(document.querySelector("button"), null);
   assert.deepEqual(of("watchLinks"), []);
+});
+
+void test("the chat header shows the linked issue when an engine that was off runs", async () => {
+  React.act(() => noteEngineChat(chat("c1", "First chat")));
+  let on = false;
+  const link = { id: "i1", key: "#1", title: "T1", url: "https://example.test" };
+  await mount(<ChatIssues chat="c1" onOpen={() => {}} />, {
+    watchLinks: () => (on ? [link] : new Refusal("off")),
+    states: () => [],
+  });
+  assert.equal(document.querySelector("button"), null);
+  on = true;
+  React.act(() => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+  await settle();
+  assert.equal(document.querySelector("button")?.textContent, "#1");
 });
 
 const PULL = { repository: "o/app", state: "open", closes: true };

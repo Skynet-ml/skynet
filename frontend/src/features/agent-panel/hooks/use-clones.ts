@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { engineWatch } from "@/features/local-engine";
+import { keepEngineWatch } from "@/features/local-engine";
 import type { RepositoryClone } from "@/features/local-engine/types";
 
 /**
@@ -14,7 +14,7 @@ export function useClones(on: boolean): readonly RepositoryClone[] {
   React.useEffect(() => {
     if (!on) return;
     // The stream starts again by itself. The dialog's own calls show each failure.
-    return engineWatch<readonly RepositoryClone[]>("projects", "watchClones", [], setClones, () => {});
+    return keepEngineWatch<readonly RepositoryClone[]>("projects", "watchClones", [], setClones, () => {});
   }, [on]);
   return clones;
 }
