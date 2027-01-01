@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +11,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from ...local import app_terminal
+from ...local.tests import fake_wsl
+from ...platform_compat import IS_WINDOWS
 from ..auth import get_authenticated_user
 from ..routers import local_terminal
 from ..routers.local_terminal import require_local_mode
@@ -51,3 +55,21 @@ def test_the_owner_check_does_not_block_the_loop(
     with TestClient(app) as client:
         client.request(method, path, json=body)
     assert on_loop == [False]
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The fake wsl.exe is a shell script")
+async def test_a_new_chats_shell_is_in_linux_while_the_engine_is_there(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A shell of Windows would not have the chat's folder or its CLIs."""
+    fake_wsl.turn_on(monkeypatch, tmp_path)
+    (tmp_path / "wsl.exe").write_text('#!/bin/sh\necho "linux shell: $*"\nexec cat\n')
+    key = "draft-made-up"
+    try:
+        shell = await local_terminal._shell(key, "user", "user")
+        async with asyncio.timeout(5):
+            while "linux shell" not in app_terminal.screen_text(shell):  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert "linux shell: -d Ubuntu --cd ~" in app_terminal.screen_text(shell)
+    finally:
+        await asyncio.to_thread(app_terminal.close, key)

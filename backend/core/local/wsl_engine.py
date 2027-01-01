@@ -63,6 +63,15 @@ def command() -> list[str]:
     ]
 
 
+def shell_command() -> list[str]:
+    """Name the program that opens the account's own shell in the Linux system.
+
+    Returns:
+        The program and its arguments. The shell starts in the home folder.
+    """
+    return [settings.engine_wsl_exe, "-d", settings.engine_wsl_distro, "--cd", "~"]
+
+
 def t3_options() -> dict[str, Any]:
     """Name the files of the engine in the Linux system.
 

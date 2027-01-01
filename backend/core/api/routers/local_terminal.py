@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...config import settings
-from ...local import app_terminal, chat_worktrees
+from ...local import app_terminal, chat_worktrees, wsl_engine
 from ...local.cli_accounts import AccountError
 from ...local.picked_folders import is_picked
 from ...local.t3.terminal import EngineOffError, EngineTerminal, is_engine_chat
@@ -177,8 +177,11 @@ async def _shell(
         OSError: The shell did not start.
         AccountError: A CLI account of the chat cannot be used.
     """
-    engine = None
-    if not key.startswith(DRAFT_PREFIX) and await is_engine_chat(key.split("#", 1)[0]):
+    engine = argv = None
+    if key.startswith(DRAFT_PREFIX):
+        # The engine has no shell without a chat, and the new chat's folder and CLIs are in the Linux system.
+        argv = wsl_engine.shell_command() if wsl_engine.is_on() else None
+    elif await is_engine_chat(key.split("#", 1)[0]):
         engine = partial(EngineTerminal, key, asyncio.get_running_loop(), stop_on_settle=stop_on_settle)
     terminal = await asyncio.to_thread(
         app_terminal.ensure,
@@ -189,6 +192,7 @@ async def _shell(
         accounts=accounts,
         cwd=cwd,
         engine=engine,
+        argv=argv,
     )
     if isinstance(terminal, EngineTerminal):
         await terminal.opened()

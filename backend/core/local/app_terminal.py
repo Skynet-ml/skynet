@@ -268,6 +268,7 @@ def ensure(
     accounts: Mapping[str, str] | None = None,
     cwd: Path | None = None,
     engine: Callable[[Literal["agent", "user"]], AppTerminal] | None = None,
+    argv: list[str] | None = None,
 ) -> AppTerminal:
     """Return the chat's running shell, and start one when there is none.
 
@@ -282,6 +283,7 @@ def ensure(
         cwd: The folder that a new shell starts in; ``None`` is the home folder.
         engine: Opens the engine's shell, for a chat of the engine; it takes who starts the shell. The accounts
             and the folder then come from the engine.
+        argv: Starts the shell of another system, which has its own accounts and its own home folder.
 
     Returns:
         The running shell.
@@ -318,6 +320,9 @@ def ensure(
                 # The same shell goes on, so the user's work in it stays the user's.
                 terminal.opened_by, terminal.user_typed = found.opened_by, found.user_typed
                 terminal.typed_since_prompt = found.typed_since_prompt
+        elif argv is not None:
+            terminal = AppTerminal(opened_by)
+            terminal.start(shell_env({}), argv=argv)
         else:
             terminal = AppTerminal(opened_by)
             argv, env, nonce = launch(default_shell(), shell_env(chat_env(chat_folder, accounts)))
