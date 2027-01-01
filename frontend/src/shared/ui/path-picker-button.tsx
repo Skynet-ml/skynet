@@ -24,9 +24,12 @@ export function showPathError(error: unknown) {
 }
 
 /** Open Finder and return the picked path, or null when the user cancels or Finder fails. */
-async function pickPath(kind: PathKind, reader: PathReader = "engine"): Promise<string | null> {
+async function pickPath(kind: PathKind, reader: PathReader = "engine", forChats = false): Promise<string | null> {
+  const desktop = window.skynetDesktop;
   try {
-    return (await window.skynetDesktop?.pickPath?.(kind, reader)) ?? null;
+    // Only this dialog records the folder, and the backend refuses a folder that is not recorded.
+    if (forChats) return (await desktop?.pickFolder?.(undefined, reader)) ?? null;
+    return (await desktop?.pickPath?.(kind, reader)) ?? null;
   } catch (error) {
     showPathError(error);
     return null;
@@ -35,21 +38,22 @@ async function pickPath(kind: PathKind, reader: PathReader = "engine"): Promise<
 
 /**
  * The Finder picker of the Mac app. Null in a browser, where the user types the path. A paired browser picks a folder
- * in the page, and has no picker for a file. `take` then makes that folder ready. A pick is null when `value`, the path
- * that it replaces, changed since the question.
+ * in the page, and has no picker for a file. `take` is for a folder that the chats must reach: it makes the folder of a
+ * paired browser ready, and the Mac app then uses the dialog that records the pick. A pick is null when `value`, the
+ * path that it replaces, changed since the question.
  */
 export function usePathPicker(
   kind: PathKind,
   take?: (folder: string) => Promise<string>,
   value?: string,
-): typeof pickPath | null {
+): ((kind: PathKind, reader?: PathReader) => Promise<string | null>) | null {
   const ask = useLiveAnswer(value);
   const paired = usePairedBrowser();
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(typeof window.skynetDesktop?.pickPath === "function"), []);
   if (paired) return kind === "folder" ? () => ask((signal) => askPageFolder(signal, take)) : null;
-  return bridge ? (...args) => ask(() => pickPath(...args)) : null;
+  return bridge ? (...args) => ask(() => pickPath(...args, Boolean(take))) : null;
 }
 
 /** The button beside a path field that picks its path in Finder. */
@@ -65,7 +69,7 @@ export function PathPickerButton({
   /** The engine, if not set. */
   reader?: PathReader;
   disabled?: boolean;
-  /** In a paired browser: makes the chosen folder ready, and gives its path. */
+  /** Set it when the chats must reach the folder. In a paired browser it makes the folder ready, and gives its path. */
   take?: (folder: string) => Promise<string>;
   /** The path that the pick replaces. A pick for an older one is dropped. */
   value?: string;

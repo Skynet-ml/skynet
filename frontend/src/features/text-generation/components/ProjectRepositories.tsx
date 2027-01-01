@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall, EngineError, useEngineRead } from "@/features/local-engine";
+import { engineCall, EngineError, openFolder, useEngineRead } from "@/features/local-engine";
 import type { ProjectRepository } from "@/features/local-engine/types";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { GitFork } from "@/shared/ui/icons";
@@ -82,6 +82,7 @@ export function ProjectRepositories({ folder }: { folder: string }) {
         <PathPickerButton
           kind="folder"
           disabled={busy || !data}
+          take={openFolder}
           onPick={(path) => void save("addRepository", path)}
         />
       </SettingsRow>

@@ -217,6 +217,23 @@ void test("the path button gives the picked path, and nothing after a cancel or 
   assert.equal(kinds.at(-1), "file for computer");
 });
 
+void test("a folder for the chats comes from the dialog that records it, and no other path does", async () => {
+  const asked: string[] = [];
+  const picked: string[] = [];
+  window.skynetDesktop = {
+    pickFolder: async (_start, reader) => (asked.push(`folder for ${reader}`), "/new"),
+    pickPath: async (kind) => (asked.push(`path of ${kind}`), "/setting"),
+  };
+  const press = () =>
+    React.act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Choose folder…"]')!.click());
+  await draw(<PathPickerButton key="chats" kind="folder" take={async (path) => path} onPick={(path) => picked.push(path)} />);
+  await press();
+  await draw(<PathPickerButton key="setting" kind="folder" onPick={(path) => picked.push(path)} />);
+  await press();
+  assert.deepEqual(asked, ["folder for engine", "path of folder"]);
+  assert.deepEqual(picked, ["/new", "/setting"]);
+});
+
 void test("the path button says when Linux cannot open the path", async () => {
   const said: string[] = [];
   const showError = toast.error;

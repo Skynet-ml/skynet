@@ -3,7 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { engineCall, openFolder } from "@/features/local-engine";
+import { engineCall, EngineError, openFolder } from "@/features/local-engine";
 import type {
   CloneSettings,
   CloneSource,
@@ -93,6 +93,8 @@ export function CloneRepositoryDialog({
   // Null: the engine makes the name from the address.
   const [name, setName] = React.useState<string | null>(null);
   const [target, setTarget] = React.useState("");
+  /** The folder is not open to the chats, so nothing can be cloned into it. */
+  const [notPicked, setNotPicked] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<Failure | null>(null);
 
@@ -122,14 +124,17 @@ export function CloneRepositoryDialog({
 
   const parent = folder.trim();
   React.useEffect(() => {
+    setNotPicked(false);
     if (!found || !parent) return setTarget("");
     let gone = false;
     call<string>("cloneFolder", { folder: parent, ...found, ...(name?.trim() && { name: name.trim() }) }).then(
       (path) => {
         if (!gone) setTarget(path);
       },
-      () => {
-        if (!gone) setTarget("");
+      (error: unknown) => {
+        if (gone) return;
+        setTarget("");
+        setNotPicked(error instanceof EngineError && error.code === "local.folder_not_picked");
       },
     );
     return () => {
@@ -298,6 +303,7 @@ export function CloneRepositoryDialog({
               )}
             </>
           )}
+          {notPicked && <InlineErrorRow message={msg("project_repositories.not_picked")} />}
           {failure && <InlineErrorRow message={failureText(failure)} />}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={onClose}>
