@@ -97,7 +97,7 @@ afterEach(() => fs.rmSync(stateDir, { recursive: true, force: true }));
 
 it("refuses every call from another page", async () => {
   fake.granted = true;
-  expect(fake.handlers.size).toBe(9);
+  expect(fake.handlers.size).toBe(10);
   for (const channel of fake.handlers.keys()) await expect(call(channel, { kind: "area" }, "other")).rejects.toThrow("not allowed");
   expect(fake.sources).not.toHaveBeenCalled();
   expect(fake.restart).not.toHaveBeenCalled();

@@ -4,7 +4,7 @@ import { toast } from "react-toastify";
 
 import { msg } from "@/shared/lib/messages";
 import { isMac } from "@/shared/hooks/use-is-mac";
-import { captureBridge, pauseShortcut, saveSnapSettings, useSnapState } from "../bridge";
+import { captureBridge, changeSnapSetup, pauseShortcut, saveSnapSettings, useSnapState } from "../bridge";
 import { playSnapSound } from "../sound";
 import { takenKeys } from "../taken-keys";
 import type { SnapSettings } from "../types";
@@ -37,11 +37,13 @@ export function CaptureRows() {
       settings={state.settings}
       source={state.permission}
       textAllowed={state.textAllowed ?? false}
+      setup={state.setup}
       takenBy={takenBy}
       onChange={onChange}
       onRecording={pauseShortcut}
       onOpenPermission={() => void captureBridge()?.openPermission().catch(failed)}
       onOpenTextPermission={() => void captureBridge()?.openTextPermission?.().catch(failed)}
+      onSetup={(action) => changeSnapSetup(action).catch(() => void toast.error(msg("snap_shot.setup_failed")))}
       onRestart={() => void captureBridge()?.restart().catch(failed)}
     />
   );

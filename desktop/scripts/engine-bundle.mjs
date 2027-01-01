@@ -65,6 +65,8 @@ export const MONITORS = {
   win32: { triple: "x86_64-pc-windows-msvc", file: "win32-x64/t3-resource-monitor.exe" },
   linux: { triple: "x86_64-unknown-linux-gnu", file: "linux-x64/t3-resource-monitor" },
 };
+// T3's programs that take a picture of a window on KDE Plasma and on Hyprland (src/main/capture-linux-helper.ts).
+export const CAPTURE_HELPERS = { "kde-snap-shot": "kde-capture/t3-kde-snap-shot", "hyprland-snap-shot": "hyprland-capture/t3-hyprland-snap-shot" };
 const LICENCE_FILE = /^(licen[cs]e|copying|notice)/i;
 const OPEN_LICENCES = new Set(["MIT", "MIT-0", "ISC", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "BlueOak-1.0.0", "CC0-1.0", "Unlicense"]);
 
@@ -97,6 +99,15 @@ function packageDir(from, name) {
     if (fs.existsSync(path.join(found, "package.json"))) return fs.realpathSync(found);
     if (dir === path.dirname(dir)) throw new Error(`${name} is not installed for ${from}`);
   }
+}
+
+/** The folders of a package and of all packages that it needs, for a package whose code is inside the app. */
+export function packageTree(from, name, found = new Set()) {
+  const dir = packageDir(from, name);
+  if (found.has(dir)) return found;
+  found.add(dir);
+  for (const one of Object.keys(readJson(path.join(dir, "package.json")).dependencies ?? {})) packageTree(dir, one, found);
+  return found;
 }
 
 /** The packages that T3's server loads from beside its dist, with the folder of each. docs/local-engine.md names those that stay out. */
@@ -160,26 +171,25 @@ function packagesInDist(dist) {
 }
 
 /**
- * Build T3's resource monitor, which its diagnostics use, and put it where the server looks for it.
+ * Build one of T3's Rust programs (a folder in native/) and put it at `dest`.
  * Cargo writes to a folder outside the checkout, so the checkout stays unchanged.
  * @returns {{ name: string, version: string, license: string | null, dir: string }[]} The crates inside it.
  */
-function buildMonitor(t3, out, { triple, file }) {
-  const manifest = path.join(t3, "native", "resource-monitor", "Cargo.toml");
+function buildProgram(t3, name, triple, dest) {
+  const manifest = path.join(t3, "native", name, "Cargo.toml");
   const cargo = (args, options) => {
     try {
       return execFileSync("cargo", [...args, "--locked", "--manifest-path", manifest], { maxBuffer: 64 * 1024 * 1024, ...options });
     } catch (error) {
-      if (error.code === "ENOENT") throw new Error("the resource monitor needs Rust: install it, so that `cargo` is on the PATH");
+      if (error.code === "ENOENT") throw new Error(`${name} needs Rust: install it, so that \`cargo\` is on the PATH`);
       throw error;
     }
   };
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-monitor-"));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-cargo-"));
   try {
     cargo(["build", "--release", "--target", triple, "--target-dir", temp], { stdio: "inherit" });
-    const dest = path.join(out, "t3", "dist", "resource-monitor", file);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(temp, triple, "release", path.basename(file)), dest);
+    fs.copyFileSync(path.join(temp, triple, "release", path.basename(dest)), dest);
     fs.chmodSync(dest, 0o755);
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
@@ -213,7 +223,7 @@ function writeLicences(out, t3, node, packageDirs, crates) {
   fs.copyFileSync(path.join(node, "LICENSE"), path.join(dir, "node-LICENSE.txt"));
   const notices = new Map();
   const open = new Set();
-  if (crates.length) open.add("Rust standard library, inside the resource monitor: add its licence text (MIT OR Apache-2.0)");
+  if (crates.length) open.add("Rust standard library, inside the programs of T3: add its licence text (MIT OR Apache-2.0)");
   const parts = [...packageDirs].map((dir) => ({ ...readJson(path.join(dir, "package.json")), dir }));
   for (const { name, version, license, dir: from } of [...parts, ...crates]) {
     const id = `${name}@${version}`;
@@ -294,14 +304,20 @@ export async function buildEngineBundle({ t3, node, adapter = DEFAULT_ADAPTER, o
   });
 
   fs.cpSync(dist, path.join(out, "t3", "dist"), { recursive: true, filter: (file) => !file.endsWith(".map") });
-  const crates = buildMonitor(t3, out, MONITORS[target]);
+  const { triple, file: monitor } = MONITORS[target];
+  const crates = buildProgram(t3, "resource-monitor", triple, path.join(out, "t3", "dist", "resource-monitor", monitor));
+  if (target === "linux") {
+    for (const [name, file] of Object.entries(CAPTURE_HELPERS)) crates.push(...buildProgram(t3, name, triple, path.join(out, file)));
+    // The protocol files of Hyprland have their own licence text inside.
+    fs.cpSync(path.join(t3, "native", "hyprland-snap-shot", "protocols"), path.join(out, "hyprland-capture", "protocols"), { recursive: true });
+  }
   const packages = externalPackages(t3, target);
   for (const [name, from] of Object.entries(packages)) copyPackage(name, from, path.join(out, "t3", "node_modules", name), target);
   pruneForeignPrebuilds(path.join(out, "t3", "node_modules"), target);
   if (target === "darwin") fs.chmodSync(path.join(out, "t3/node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper"), 0o755);
 
   const inEngine = Object.keys(metafile.inputs).map((file) => packageOfSource(fs.realpathSync(path.resolve(adapter, file)))).filter(Boolean);
-  const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages)]);
+  const shipped = new Set([...packagesInDist(dist), ...inEngine, ...Object.values(packages), ...packageTree(desktopDir, "dbus-next")]);
   const openPoints = writeLicences(out, t3, node, shipped, crates);
 
   const foreign = foreignBinaries(out, target);

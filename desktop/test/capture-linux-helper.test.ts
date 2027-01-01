@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CAPTURE_HELPERS } from "../scripts/engine-bundle.mjs";
 import { captureWithHelper, changeHelper, type HelperKind, helperState } from "../src/main/capture-linux-helper";
 
 const PNG = "89504e470d0a1a0a00";
@@ -10,7 +11,7 @@ const WINDOW = { title: "Plan", appName: "Editor", processId: 42, bounds: { x: 1
 let root: string;
 let paths: { resources: string; dataHome: string };
 const log = () => fs.readFileSync(path.join(root, "log"), "utf8").trim().split("\n").filter(Boolean);
-const bundled = (kind: HelperKind) => path.join(paths.resources, `${kind}-capture`, `t3-${kind}-snap-shot`);
+const bundled = (kind: HelperKind) => path.join(paths.resources, "engine", CAPTURE_HELPERS[`${kind}-snap-shot`]!);
 const installed = (kind: HelperKind) => path.join(paths.dataHome, "skynet", `${kind}-capture`, `t3-${kind}-snap-shot`);
 const entry = () => path.join(paths.dataHome, "applications", "skynet-kde-capture.desktop");
 
@@ -50,6 +51,7 @@ afterEach(() => {
 
 it("installs the helper of KDE for this user, sees an old one, and removes it", async () => {
   expect((await helperState("kde", paths)).status).toBe("missing");
+  expect(await captureWithHelper("kde", paths, { flash: true, animate: true })).toBeNull();
   helper("kde");
   expect((await helperState("kde", paths)).status).toBe("not-installed");
   await changeHelper("kde", paths, "install");
@@ -89,7 +91,7 @@ it("takes a picture, and flies it to its place in the window of the app", async 
   helper("hyprland");
   await expect(captureWithHelper("hyprland", paths, { flash: true, animate: true })).rejects.toThrow();
   await changeHelper("hyprland", paths, "install");
-  const shot = await captureWithHelper("hyprland", paths, { flash: true, animate: true });
+  const shot = (await captureWithHelper("hyprland", paths, { flash: true, animate: true }))!;
   expect(shot.png.toString("hex")).toBe(PNG);
   expect(shot.window).toMatchObject({ pid: 42, app: "Editor", placeKnown: true });
   expect(shot.feedback?.animationStarted).toBe(true);
@@ -106,7 +108,7 @@ it("updates the helper of Hyprland by itself, and works without the effects", as
   helper("hyprland");
   await changeHelper("hyprland", paths, "install");
   helper("hyprland", { check: "{}" });
-  const shot = await captureWithHelper("hyprland", paths, { flash: true, animate: true });
+  const shot = (await captureWithHelper("hyprland", paths, { flash: true, animate: true }))!;
   expect(shot.feedback?.animationStarted).toBe(false);
   expect(log().some((line) => line.startsWith("feedback"))).toBe(false);
   expect(fs.readFileSync(installed("hyprland"))).toEqual(fs.readFileSync(bundled("hyprland")));

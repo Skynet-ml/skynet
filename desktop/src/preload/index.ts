@@ -228,6 +228,8 @@ if (window.location.protocol === "file:") {
           openTextPermission: (): Promise<void> => ipcRenderer.invoke("capture:open-text-permission"),
           // Where the picture that waits on the screen goes in the page; null takes it away. Resolves when it is there.
           land: (place: { x: number; y: number; width: number; height: number } | null): Promise<void> => ipcRenderer.invoke("capture:land", place),
+          // The step that a Linux desktop needs for a picture without its picker; null where there is none. An action does that step first.
+          setup: (action?: "install" | "remove" | "enable" | "disable"): Promise<unknown> => ipcRenderer.invoke("capture:setup", action),
           restart: (): Promise<void> => ipcRenderer.invoke("capture:restart"),
           onShot: (listener: (shot: unknown) => void): (() => void) => {
             const handler = (_event: IpcRendererEvent, shot: unknown) => listener(shot);

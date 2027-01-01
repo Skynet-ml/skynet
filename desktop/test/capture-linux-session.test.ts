@@ -109,6 +109,11 @@ it("refuses a second Skynet and a window that the extension does not describe", 
 it("asks for a step in Settings on KDE without its helper", async () => {
   vi.stubEnv("XDG_CURRENT_DESKTOP", "KDE");
   answers["GetAll org.kde.KWin.ScreenShot2"] = properties({ Version: new Variant("u", 4) });
+  // A build without the helper has no step for the user, so the picker opens.
+  expect(await capture()).toBeNull();
+  const helper = path.join(folder, "app", "engine", "kde-capture", "t3-kde-snap-shot");
+  fs.mkdirSync(path.dirname(helper), { recursive: true });
+  fs.writeFileSync(helper, "", { mode: 0o755 });
   await expect(capture()).rejects.toBeInstanceOf(CaptureSetupNeeded);
   expect(members()).not.toContain("Register");
 });

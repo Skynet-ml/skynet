@@ -58,6 +58,7 @@ Each size is what the package added to the smallest set, before a removal of fil
 | `koffi` | System calls; `transcribe-cpp` needs it | 4 MB | MIT |
 | `@breezystack/lamejs` | T3's voices, to make MP3 | 0.5 MB | LGPL-3.0 |
 | `t3-resource-monitor` (Rust program) | T3's resource view | not built here | MIT |
+| `t3-kde-snap-shot`, `t3-hyprland-snap-shot` (Rust programs, Linux only) | the capture of the window in front | not built here | MIT |
 
 The feature column comes from T3's source. The app does not ship `playwright-core`.
 
@@ -123,6 +124,11 @@ check that with `codesign --verify --strict` on the finished app.
 - Node: `LICENSE` from the Node download. It includes the texts of Node's own dependencies.
 - `licenses/packages.txt` in the bundle has the licence text of each package. `licenses/OPEN-POINTS.txt` lists each package
   without a text, and each licence that a person must read. Add the missing texts from the repositories.
+- `dbus-next` 0.10.2 (MIT) and the packages that it needs are inside the code of the app. `packages.txt` lists them too. `usocket` is
+  not included: an npm override puts an empty package in its place. `map-stream`, `pause-stream`, `jsbi` and `@nornagon/put` name their licence in
+  another form, so they are in the open points. Their licence files say MIT (the first two; `pause-stream` also Apache-2.0), Apache-2.0 and MIT/X11.
+- The crates of T3's Rust programs are in the same list.
+- The GNOME extension is T3's code with Skynet's names. T3's licence is in `desktop/gnome-extension/LICENSE`, and goes along with it.
 - `@breezystack/lamejs`: LGPL-3.0. The bundle has it as separate, unchanged files. A person must check that this is enough.
 - `@cursor/sdk`: its `LICENSE.md` reserves all rights and points to Cursor's terms of service. T3 also patches the SDK.
 

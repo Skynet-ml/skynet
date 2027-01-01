@@ -31,7 +31,7 @@ const PROGRAM: Record<HelperKind, string> = { kde: "t3-kde-snap-shot", hyprland:
 
 function placesOf(kind: HelperKind, { resources, dataHome }: HelperPaths) {
   return {
-    bundled: path.join(resources, `${kind}-capture`, PROGRAM[kind]),
+    bundled: path.join(resources, "engine", `${kind}-capture`, PROGRAM[kind]),
     program: path.join(dataHome, "skynet", `${kind}-capture`, PROGRAM[kind]),
     // KWin asks for this entry. Hyprland asks the user itself.
     entry: kind === "kde" ? path.join(dataHome, "applications", "skynet-kde-capture.desktop") : null,
@@ -208,13 +208,15 @@ async function startEffects(program: string, folder: string, bounds: NonNullable
   };
 }
 
-export async function captureWithHelper(kind: HelperKind, paths: HelperPaths, effects: Effects): Promise<LinuxCapture> {
+/** Take the window in front. Null when this build has no helper: no step of the user could help then, so the picker opens. */
+export async function captureWithHelper(kind: HelperKind, paths: HelperPaths, effects: Effects): Promise<LinuxCapture | null> {
   let state = await helperState(kind, paths);
   // An update of the app brings a new helper. Hyprland needs nothing more than the file.
   if (kind === "hyprland" && state.status === "update-required") {
     await changeHelper(kind, paths, "install").catch(() => {});
     state = await helperState(kind, paths);
   }
+  if (state.status === "missing") return null;
   if (state.status !== "ready") throw new CaptureSetupNeeded();
   const { program } = placesOf(kind, paths);
   const newFolder = () => fs.mkdtemp(path.join(os.tmpdir(), "skynet-capture-"));

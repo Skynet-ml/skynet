@@ -10,6 +10,7 @@ const fake = vi.hoisted(() => ({
   sources: vi.fn(async (_options: unknown): Promise<unknown[]> => []),
   otherSystem: vi.fn(),
   linux: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
+  setup: vi.fn(),
   text: vi.fn(async (..._args: unknown[]): Promise<unknown> => null),
 }));
 
@@ -26,6 +27,7 @@ vi.mock("electron", () => ({
 vi.mock("../src/main/platform", async (original) => ({ ...(await original<typeof import("../src/main/platform")>()), isWindows: () => false, isLinux: () => true }));
 vi.mock("../src/main/capture-transition", () => ({ CaptureTransition: class { show = fake.otherSystem; land = async () => {}; end = () => {}; } }));
 vi.mock("../src/main/capture-linux-session", () => ({ captureLinuxWindow: fake.linux }));
+vi.mock("../src/main/capture-linux-setup", () => ({ captureSetup: fake.setup }));
 vi.mock("../src/main/linux-window-text", () => ({ readLinuxWindowText: fake.text }));
 for (const other of ["../src/main/capture-windows", "../src/main/capture-windows-win32"]) {
   vi.doMock(other, () => ({ allowedAfterRestart: fake.otherSystem, captureArea: fake.otherSystem, captureWindow: fake.otherSystem, listScreenWindows: fake.otherSystem, readWindowText: fake.otherSystem, watchBothShifts: fake.otherSystem }));
@@ -159,4 +161,10 @@ it("says that the capture needs a step in Settings, and does not open the picker
   fake.linux.mockRejectedValue(new CaptureSetupNeeded());
   expect(await press()).toMatchObject({ status: "needs-setup" });
   expect(fake.sources).not.toHaveBeenCalled();
+});
+
+it("does the step that the user chose, and says what is left", async () => {
+  fake.setup.mockResolvedValue({ kind: "gnome", status: "restart-required" });
+  expect(await call("capture:setup", "install")).toEqual({ kind: "gnome", status: "restart-required" });
+  expect(fake.setup).toHaveBeenCalledWith("skynet", expect.objectContaining({ resources: "/app", dataHome: "/data" }), "install");
 });

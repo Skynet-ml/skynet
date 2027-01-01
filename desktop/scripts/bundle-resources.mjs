@@ -648,6 +648,7 @@ async function stageStack() {
     // No Git: a Linux user installs it with the system, and the .deb asks for it.
     await stageUv();
     await stagePostgresForLinux();
+    fs.cpSync(path.join(desktopDir, "gnome-extension"), path.join(stageDir, "gnome-extension"), { recursive: true });
     stageTinyasr();
   } else {
     await stageUv();

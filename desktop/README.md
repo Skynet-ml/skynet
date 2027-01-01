@@ -191,7 +191,13 @@ The Linux app is for x64 computers with glibc 2.39 or newer, for example Ubuntu 
 - The app has its own Postgres 16 and `uv`. It uses the Git of the system. Only optimization runs need Docker.
 - The data is in `~/.config/Skynet`.
 - **Run in the background** writes a systemd user unit that starts the app, with no window, at the next sign-in.
-- Window capture needs Wayland and a desktop portal. The desktop shows its own window to choose what to capture.
+- Window capture needs Wayland. The shortcut takes the window in front, and its text, without a question:
+  - through the portal, when it has version 3 of the Screenshot interface, and on niri;
+  - on GNOME 45 to 51, after the user installs Skynet's extension (`gnome-extension/`) in Settings, signs out and in, and turns it on;
+  - on KDE Plasma and Hyprland, after the user installs T3's helper program in Settings.
+
+  In all other cases the desktop shows its own window to choose what to capture. The helper programs are part of the chat
+  engine: an app without the engine does not have them. The portal and niri give no flash and no flight of the picture.
 - The app does not run sandboxed commands on Linux yet. It refuses them, and never runs them without the sandbox.
 
 Build on an x64 Ubuntu 24.04 computer with Node 22, git, a C compiler, `make`, `perl`, `bzip2` and Rust:

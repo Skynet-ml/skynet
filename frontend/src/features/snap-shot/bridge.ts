@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import { engineStatus } from "@/features/local-engine";
 import type { SnapShotSource } from "@/features/local-engine/types";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import type { SnapSettings, SnapSource, SnapTarget } from "./types";
+import type { SnapSettings, SnapSetup, SnapSetupAction, SnapSource, SnapTarget } from "./types";
 
 type Blocked = "no-permission" | "needs-restart";
 
@@ -19,8 +19,8 @@ export type SnapShot =
       /** The picture waits on the screen for the place of its tile. */
       flies?: true;
     }
-  /** `shortcut-failed`: the keys do not work, so no press takes a picture. */
-  | { status: "cancelled" | "failed" | "shortcut-failed" | Blocked };
+  /** `shortcut-failed`: the keys do not work, so no press takes a picture. `needs-setup`: a Linux desktop needs the step in Settings first. */
+  | { status: "cancelled" | "failed" | "shortcut-failed" | "needs-setup" | Blocked };
 
 export interface SnapState {
   settings: SnapSettings;
@@ -29,6 +29,8 @@ export interface SnapState {
   textAllowed?: boolean;
   /** False where the user cannot draw an area (Windows). */
   area?: boolean;
+  /** Missing where the desktop needs no step. */
+  setup?: SnapSetup | null;
 }
 
 interface CaptureBridge {
@@ -41,6 +43,7 @@ interface CaptureBridge {
   openTextPermission?: () => Promise<void>;
   /** The tile of the last picture, in page pixels; null when it has none. */
   land?: (place: { x: number; y: number; width: number; height: number } | null) => Promise<void>;
+  setup?: (action?: SnapSetupAction) => Promise<SnapSetup | null>;
   restart: () => Promise<void>;
   onShot: (listener: (shot: SnapShot) => void) => () => void;
 }
@@ -59,6 +62,25 @@ function publish(next: SnapState | null): void {
   for (const listener of [...listeners]) listener();
 }
 
+let setupAsked = 0;
+
+/** Ask the desktop for its step, after the action if there is one. Only the newest answer counts. */
+async function askSetup(action?: SnapSetupAction): Promise<void> {
+  const asked = ++setupAsked;
+  const setup = await captureBridge()?.setup?.(action);
+  if (asked === setupAsked && state) publish({ ...state, setup });
+}
+
+/** Do the step that the user chose. An error means that the desktop did not do it. */
+export async function changeSnapSetup(action: SnapSetupAction): Promise<void> {
+  try {
+    await askSetup(action);
+  } catch (error) {
+    await askSetup().catch(() => {});
+    throw error;
+  }
+}
+
 /** Read the settings and the macOS permission again. They stay null while the chat engine is off. */
 async function loadSnapState(): Promise<void> {
   const bridge = captureBridge();
@@ -66,7 +88,10 @@ async function loadSnapState(): Promise<void> {
   try {
     const engine = await engineStatus();
     // Asked last, so that a slow engine answer cannot bring old settings back.
-    publish(engine.state === "off" ? null : await bridge.state());
+    if (engine.state === "off") return publish(null);
+    const next = await bridge.state();
+    publish({ ...next, setup: state?.setup });
+    await askSetup();
   } catch {
     // The feature stays as it was: hidden before the first answer.
   }

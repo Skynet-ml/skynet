@@ -81,6 +81,9 @@ export function useSnapShot(onPicture: ((files: File[]) => void) | undefined): {
       case "failed":
         failed();
         return;
+      case "needs-setup":
+        toast.error(msg("snap_shot.setup_needed"));
+        return;
       case "shortcut-failed":
         toast.error(msg("snap_shot.shortcut_lost"));
         return;

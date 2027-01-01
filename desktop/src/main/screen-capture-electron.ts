@@ -1,6 +1,7 @@
 import { app, type BrowserWindow, desktopCapturer, globalShortcut, ipcMain, type IpcMainInvokeEvent, nativeImage, screen, shell, systemPreferences } from "electron";
 import { captureLinuxWindow, type LinuxCapture, type LinuxWindow } from "./capture-linux-session";
 import type { HelperPaths } from "./capture-linux-helper";
+import { captureSetup } from "./capture-linux-setup";
 import { CaptureTransition } from "./capture-transition";
 import { allowedAfterRestart, captureArea, captureWindow, listScreenWindows, watchBothShifts } from "./capture-windows";
 import * as linux from "./capture-windows-linux";
@@ -152,6 +153,7 @@ export function setupScreenCapture({ appWindow, fromAppPage, stateDir, log, rest
   const watched = new WeakSet<Electron.WebContents>();
   let wanted = false;
   handle("capture:state", async () => ({ settings: capture.current(), permission: await capture.permission(), textAllowed: textAllowed(), area: !noPermission }));
+  handle("capture:setup", (raw) => (picker ? captureSetup(linuxApp.id, linuxApp, raw) : null));
   handle("capture:windows", async () => {
     const status = await capture.permission();
     return status === "ready" ? { status, windows: await capture.windows() } : { status };

@@ -7,6 +7,26 @@ export interface SnapWindow {
   preview: string | null;
 }
 
+/** The step that a Linux desktop needs for a picture of the window in front without its picker. */
+export interface SnapSetup {
+  kind: "gnome" | "kde" | "hyprland";
+  status:
+    | "ready"
+    | "not-installed"
+    | "update-required"
+    | "restart-required"
+    | "extensions-disabled"
+    | "disabled"
+    | "unsupported"
+    | "missing"
+    | "no-access"
+    | "error";
+  /** The desktop's own text of an error. */
+  detail?: string;
+}
+
+export type SnapSetupAction = "install" | "remove" | "enable" | "disable";
+
 /** What can be captured, or why nothing can. */
 export type SnapSource =
   | { status: "loading" }

@@ -112,6 +112,7 @@ function desktop() {
     area: undefined as boolean | undefined,
     windows: WINDOWS as unknown,
     taken: TAKEN,
+    setup: async (_action?: string): Promise<unknown> => null,
     keysWork: true,
     press: (result: Shot) => React.act(async () => shot!(result)),
     receives: () => shot !== null,
@@ -135,6 +136,10 @@ function desktop() {
     openPermission: async () => void calls.push(["openPermission"]),
     openTextPermission: async () => void calls.push(["openTextPermission"]),
     land: async (place: unknown) => void calls.push(["land", place]),
+    setup: async (action?: string) => {
+      if (action) calls.push(["setup", action]);
+      return fake.setup(action);
+    },
     restart: async () => void calls.push(["restart"]),
     onShot: (listener: (shot: Shot) => void) => {
       shot = listener;
@@ -433,4 +438,46 @@ void test("Settings turns the flash, the move and the window text off, and asks 
     assert.deepEqual(app.calls.at(-1), ["save", change]);
   }
   assert.equal(button("snap_shot.open_settings"), undefined);
+});
+
+void test("a Linux desktop shows its step, and an old answer does not replace the newest one", async () => {
+  const app = desktop();
+  let finishOld = (_setup: unknown) => {};
+  let status = "not-installed";
+  app.setup = async (action) => {
+    if (action === "install") status = "restart-required";
+    return { kind: "gnome", status };
+  };
+  const tab = await mount(<CaptureRows />);
+  const button = (key: "snap_shot.setup_action_install") => [...tab.querySelectorAll("button")].find((b) => b.textContent === msg(key));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_not_installed")));
+  const answer = app.setup;
+  app.setup = () => new Promise((resolve) => (finishOld = resolve));
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  app.setup = answer;
+  await click(button("snap_shot.setup_action_install"));
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["setup", "install"]);
+  await React.act(async () => finishOld({ kind: "gnome", status: "not-installed" }));
+  assert.ok(tab.textContent!.includes(msg("snap_shot.setup_restart_required")));
+  assert.equal(button("snap_shot.setup_action_install"), undefined);
+});
+
+void test("a desktop without a step shows no row, and a step that fails keeps the true state", async () => {
+  const app = desktop();
+  const none = await mount(<CaptureRows />);
+  assert.equal(none.textContent!.includes(msg("snap_shot.setup")), false);
+  app.setup = async (action) => {
+    if (action) throw new Error("refused");
+    return { kind: "kde", status: "ready" };
+  };
+  await React.act(async () => void window.dispatchEvent(new dom.window.Event("focus")));
+  await settle();
+  const remove = [...none.querySelectorAll("button")].find((b) => b.textContent === msg("snap_shot.setup_action_remove"));
+  await click(remove);
+  await settle();
+  assert.deepEqual(app.calls.at(-1), ["setup", "remove"]);
+  assert.ok(none.textContent!.includes(msg("snap_shot.setup_ready")));
+  assert.equal(remove!.disabled, false);
 });

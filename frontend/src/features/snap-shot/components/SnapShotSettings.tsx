@@ -9,7 +9,8 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { shortcutFrom } from "../shortcut";
-import type { SnapSettings, SnapSound, SnapSource } from "../types";
+import type { SnapSettings, SnapSetup, SnapSetupAction, SnapSound, SnapSource } from "../types";
+import { SetupRow } from "./SetupRow";
 import { ShortcutKeys } from "./ShortcutKeys";
 
 const SOUNDS: SnapSound[] = ["off", "whoosh", "click"];
@@ -19,16 +20,20 @@ export function SnapShotSettings({
   settings,
   source,
   textAllowed,
+  setup,
   takenBy,
   onChange,
   onRecording,
   onOpenPermission,
   onOpenTextPermission,
+  onSetup,
   onRestart,
 }: {
   settings: SnapSettings;
   source: SnapSource["status"];
   textAllowed: boolean;
+  /** The step of a Linux desktop; null or missing where there is none. */
+  setup?: SnapSetup | null;
   /** The name of the command that already uses these keys, or null. */
   takenBy: (shortcut: string) => string | null;
   onChange: (change: Partial<SnapSettings>) => void;
@@ -36,6 +41,7 @@ export function SnapShotSettings({
   onRecording: (on: boolean) => void;
   onOpenPermission: () => void;
   onOpenTextPermission: () => void;
+  onSetup: (action: SnapSetupAction) => Promise<void>;
   onRestart: () => void;
 }) {
   const blocked = settings.enabled && source === "no-permission";
@@ -72,6 +78,7 @@ export function SnapShotSettings({
           </Button>
         </SettingsRow>
       )}
+      {settings.enabled && setup && <SetupRow setup={setup} onSetup={onSetup} />}
       {settings.enabled && (
         <>
           <ShortcutRow
