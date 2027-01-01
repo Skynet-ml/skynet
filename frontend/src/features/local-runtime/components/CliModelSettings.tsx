@@ -95,6 +95,7 @@ function Models({ cli }: { cli: string }) {
   const [listed, setListed] = React.useState<ModelRow[] | null>(null);
   const [failed, setFailed] = React.useState(false);
   const [tries, setTries] = React.useState(0);
+  const engineOn = useEngineReady();
   React.useEffect(() => {
     let active = true;
     Promise.all([listModels(cli), loadCliModelPrefs(cli)]).then(
@@ -104,10 +105,11 @@ function Models({ cli }: { cli: string }) {
     return () => {
       active = false;
     };
-  }, [cli, tries]);
+    // An engine that gets ready adds its models. The choices and the typed text stay.
+  }, [cli, tries, engineOn]);
   const wait = useWait({ key: "cli-model-settings", active: !listed && !failed, subject: cli, failed });
 
-  if (failed) {
+  if (failed && !listed) {
     return (
       <InlineErrorRow
         message={msg("cli_models.settings.load_failed")}

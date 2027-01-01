@@ -70,6 +70,8 @@ export function engineAccountId(provider: string, account: string | null = FIRST
 }
 
 const START_POLL_MS = 2_000;
+// 90 seconds of failed reads in a row, as long as the backend waits for the engine (backend/core/local/t3/engine.py).
+const MOST_FAILED_READS = 45;
 let awaitingStart = false;
 
 /** The lists read at the app's start come from Skynet alone, so they load once more when the engine is up. */
@@ -77,13 +79,13 @@ async function reloadAfterStart(): Promise<void> {
   if (awaitingStart) return;
   awaitingStart = true;
   try {
-    let { state } = await engineStatus();
-    while (state === "starting") {
+    let failed = 0;
+    while (failed < MOST_FAILED_READS) {
+      const read = await engineStatus().catch(() => null);
+      if (read && read.state !== "starting") return noteEngineState(read.state);
+      failed = read ? 0 : failed + 1;
       await new Promise((resolve) => setTimeout(resolve, START_POLL_MS));
-      state = (await engineStatus()).state;
     }
-    noteEngineState(state);
-  } catch {
     // The next list asks for the state again.
   } finally {
     awaitingStart = false;
