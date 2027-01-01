@@ -8,7 +8,7 @@ import { createRequire, registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { show } from "./__fixtures__/written";
@@ -92,11 +92,6 @@ Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", {
   },
 });
 dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
-// The texts of this wave wait outside the catalogs until one writer merges them.
-const waveTexts = new URL("../../../../../.engine-i18n/wave5-P2.json", import.meta.url);
-if (existsSync(waveTexts))
-  for (const [key, { en }] of Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>))
-    (dom.window.__APP_MESSAGES__ as Record<string, string>)[key] ??= en;
 localStorage.setItem("skynet:code-appearance", JSON.stringify({ font: '"Fira Code"', size: 15 }));
 
 // The lazy KaTeX module imports its stylesheet, which node cannot load.

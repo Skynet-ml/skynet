@@ -3,7 +3,6 @@
  * agent-request-cards.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
@@ -17,16 +16,6 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-
-// The new texts join the catalog later.
-const waveTexts = new URL("../../../../../.engine-i18n/wave4-W2.json", import.meta.url);
-const texts = existsSync(waveTexts)
-  ? Object.fromEntries(
-      Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>).map(
-        ([key, { en }]) => [key, en],
-      ),
-    )
-  : {};
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -71,7 +60,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 const env = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
-Object.assign(dom.window, { __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...texts }, __APP_ENV__: env });
+Object.assign(dom.window, { __APP_MESSAGES__: buildActiveCatalog("en"), __APP_ENV__: env });
 
 /** Answers one engine method. A thrown body is the engine's refusal. */
 type Answer = (...args: never[]) => unknown;

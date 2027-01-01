@@ -3,7 +3,6 @@
  * engine-visual.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
@@ -17,16 +16,6 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-
-// The texts of this wave join the catalog later.
-const waveTexts = new URL("../../../../../.engine-i18n/wave4-W6.json", import.meta.url);
-const texts = existsSync(waveTexts)
-  ? Object.fromEntries(
-      Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>).map(
-        ([key, { en }]) => [key, en],
-      ),
-    )
-  : {};
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -81,7 +70,7 @@ Object.assign(globalThis, { matchMedia });
 Object.assign(dom.window, { matchMedia });
 Object.assign(dom.window, {
   __APP_ENV__: { localMode: true },
-  __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...texts },
+  __APP_MESSAGES__: buildActiveCatalog("en"),
 });
 
 const { createRoot } = await import("react-dom/client");

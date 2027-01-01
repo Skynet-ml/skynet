@@ -96,7 +96,6 @@ yet, and Gilad did not choose an order. They belong to screens that exist.
   description are optional.
 - review-guides: `types.ts`, `PullRequests.tsx`, `PullView.tsx`: an optional `guide` slot. Without it there is no Guide tab.
 - review-guides: `parts.tsx`, `PullActivity.tsx`, `PullCode.tsx`, `ReviewButton.tsx`: shared parts moved to the new `frontend/src/shared/ui/repo-item.tsx`. Pull requests and issues use it.
-- review-guides: `.engine-i18n/pull-requests.json`: the tab name.
 
 ## State after the join
 

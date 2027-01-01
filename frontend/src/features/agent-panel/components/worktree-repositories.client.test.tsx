@@ -1,16 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ChatWorkspace } from "../lib/chat-workspace";
-
-const added = JSON.parse(
-  readFileSync("../.engine-i18n/wave5-P3.json", "utf8"),
-) as Record<string, { en: string }>;
-const texts = Object.fromEntries(Object.entries(added).map(([key, { en }]) => [key, en]));
 
 // The repository picker's skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -73,10 +67,7 @@ Object.assign(dom.window.Element.prototype, {
   hasPointerCapture: () => false,
   releasePointerCapture() {},
 });
-(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = {
-  ...buildActiveCatalog("en"),
-  ...texts,
-};
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
 
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { localMode: true };
 

@@ -3,7 +3,6 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
@@ -80,15 +79,7 @@ dom.window.HTMLElement.prototype.animate = () =>
   ({ cancel() {}, pause() {}, play() {} }) as unknown as Animation;
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
-// Texts that are not in the catalogs yet.
-const waveTexts = new URL("../../../../../.engine-i18n/wave5-P7.json", import.meta.url);
-const waiting: Record<string, { en: string }> = existsSync(waveTexts)
-  ? JSON.parse(readFileSync(waveTexts, "utf8"))
-  : {};
-testWindow.__APP_MESSAGES__ = {
-  ...Object.fromEntries(Object.entries(waiting).map(([key, { en }]) => [key, en])),
-  ...buildActiveCatalog("en"),
-};
+testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 /** What the chat engine answers. A test replaces it. */
 let state = "ready";

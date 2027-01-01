@@ -3,7 +3,6 @@
  * computer-links.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { Module } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -56,18 +55,7 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 dom.window.HTMLElement.prototype.scrollTo = () => {};
 dom.window.matchMedia = globalThis.matchMedia;
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
-/** New texts wait for the shared catalog until the orchestrator merges them. */
-const newTexts: Record<string, { en: string }> = Object.assign(
-  {},
-  ...["wave4-W10", "wave5-P8"]
-    .map((name) => `${process.cwd()}/../.engine-i18n/${name}.json`)
-    .filter((path) => existsSync(path))
-    .map((path) => JSON.parse(readFileSync(path, "utf8"))),
-);
-(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = {
-  ...buildActiveCatalog("en"),
-  ...Object.fromEntries(Object.entries(newTexts).map(([key, text]) => [key, text.en])),
-};
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://127.0.0.1", appVersion: "", localMode: true };
 
 const root = `${process.cwd()}/src/`;

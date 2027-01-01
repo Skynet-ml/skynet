@@ -3,19 +3,13 @@
  * text-rules.render.test.ts runs this file through jiti, because node --test cannot load .tsx.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
-const added = Object.assign(
-  {},
-  ...["wave5-P3", "wave5-P0"].map((file) => JSON.parse(readFileSync(`../.engine-i18n/${file}.json`, "utf8"))),
-) as Record<string, { en: string }>;
-const texts = Object.fromEntries(Object.entries(added).map(([key, { en }]) => [key, en]));
-/** A text that is not in the catalogs yet. */
+const texts = buildActiveCatalog("en") as unknown as Record<string, string>;
 const text = (key: string) => texts[key]!;
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -70,10 +64,7 @@ Object.assign(globalThis, {
   DocumentFragment: dom.window.DocumentFragment,
   ShadowRoot: dom.window.ShadowRoot,
 });
-(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = {
-  ...buildActiveCatalog("en"),
-  ...texts,
-};
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ = buildActiveCatalog("en");
 
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
   apiUrl: "https://api.example.test",

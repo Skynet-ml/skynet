@@ -3,7 +3,6 @@
  * engine-panel.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { after, afterEach, mock, test } from "node:test";
 import * as React from "react";
 import { JSDOM, VirtualConsole } from "jsdom";
@@ -63,10 +62,6 @@ Object.assign(globalThis, {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
-// The texts of this wave wait outside the catalogs until one writer merges them.
-for (const waveTexts of ["P0", "P1"].map((lane) => new URL(`../../../../../.engine-i18n/wave5-${lane}.json`, import.meta.url)))
-  if (existsSync(waveTexts)) for (const [key, { en }] of Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>))
-    ((dom.window as unknown as { __APP_MESSAGES__: Record<string, string> }).__APP_MESSAGES__)[key] ??= en;
 // jsdom does not lay out or scroll.
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 dom.window.HTMLElement.prototype.scrollTo = () => {};

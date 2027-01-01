@@ -3,20 +3,12 @@
  * details-tab.render.test.ts runs this file through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, beforeEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ChatFamily, ChatSummary, ComputerDisk, ComputerLoad, FamilyMember, WorktreeSetupProgress, WorktreeSetupStage } from "@/features/local-engine/types";
-
-// The new texts are not in the catalog before the texts of all features join it.
-const added = Object.assign(
-  {},
-  ...["wave4-W4", "wave5-P3"].map((name) => JSON.parse(readFileSync(`../.engine-i18n/${name}.json`, "utf8"))),
-) as Record<string, { en: string }>;
-const texts = Object.fromEntries(Object.entries(added).map(([key, { en }]) => [key, en]));
 
 // The question picker's imports reach a stylesheet that Node cannot load.
 registerHooks({
@@ -84,7 +76,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  { ...buildActiveCatalog("en"), ...texts };
+  buildActiveCatalog("en");
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 

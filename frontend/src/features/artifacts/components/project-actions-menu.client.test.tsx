@@ -4,7 +4,6 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, it } from "node:test";
 import * as React from "react";
@@ -21,16 +20,9 @@ registerHooks({
   },
 });
 
-const texts = Object.fromEntries(
-  ["wave5-P3", "wave5-P4"].flatMap((file) => {
-    const added = JSON.parse(readFileSync(`../.engine-i18n/${file}.json`, "utf8")) as Record<string, { en: string }>;
-    return Object.entries(added).map(([key, { en }]) => [key, en]);
-  }),
-);
-
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
 Object.assign(dom.window, {
-  __APP_MESSAGES__: { ...buildActiveCatalog("en"), ...texts },
+  __APP_MESSAGES__: buildActiveCatalog("en"),
   __APP_ENV__: { apiUrl: "http://mac.test", localMode: true },
   open: (url: string) => void visited.push(url),
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),

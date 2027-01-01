@@ -5,7 +5,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
-import { readFileSync } from "node:fs";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
@@ -17,20 +16,6 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-
-/** The texts of this work wait in a file of their own until the catalogs take them. */
-function withNewTexts<T extends object>(catalog: T): T {
-  const texts: Array<[string, string]> = [];
-  for (const file of ["wave4-W11", "wave5-P4"]) {
-    try {
-      const own = JSON.parse(readFileSync(new URL(`../../../../../.engine-i18n/${file}.json`, import.meta.url), "utf8"));
-      texts.push(...Object.entries<{ en: string }>(own).map(([key, { en }]): [string, string] => [key, en]));
-    } catch {
-      // The texts are in the catalogs already.
-    }
-  }
-  return { ...catalog, ...Object.fromEntries(texts) };
-}
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -82,7 +67,7 @@ const matchMedia = () => ({
 Object.assign(globalThis, { matchMedia });
 Object.assign(dom.window, { matchMedia });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  withNewTexts(buildActiveCatalog("en"));
+  buildActiveCatalog("en");
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { localMode: true, apiUrl: "" };
 
 const { createRoot } = await import("react-dom/client");

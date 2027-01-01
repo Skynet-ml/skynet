@@ -3,7 +3,6 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, afterEach, test } from "node:test";
 import * as React from "react";
@@ -92,17 +91,7 @@ Object.assign(dom.window.Element.prototype, {
 });
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
-/** The new texts wait in a file of their own until the catalogs take them. */
-function newTexts(): Record<string, string> {
-  try {
-    const file = new URL("../../../../../.engine-i18n/wave5-P6.json", import.meta.url);
-    const texts = JSON.parse(readFileSync(file, "utf8")) as Record<string, { en: string }>;
-    return Object.fromEntries(Object.entries(texts).map(([key, { en }]) => [key, en]));
-  } catch {
-    return {};
-  }
-}
-testWindow.__APP_MESSAGES__ = { ...buildActiveCatalog("en"), ...newTexts() };
+testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
 testWindow.__APP_ENV__ = { localMode: true };
 
 let state = "ready";

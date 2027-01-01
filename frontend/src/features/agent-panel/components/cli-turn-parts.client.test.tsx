@@ -6,7 +6,7 @@
  * NODE_OPTIONS="--require ./scripts/test-preload.cjs" JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
@@ -23,14 +23,6 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-
-/** The new texts wait in a file of their own until the catalogs take them. */
-function newTexts(): Record<string, string> {
-  const file = new URL("../../../../../.engine-i18n/wave5-P6.json", import.meta.url);
-  if (!existsSync(file)) return {};
-  const texts = JSON.parse(readFileSync(file, "utf8")) as Record<string, { en: string }>;
-  return Object.fromEntries(Object.entries(texts).map(([key, { en }]) => [key, en]));
-}
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -68,7 +60,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  { ...buildActiveCatalog("en"), ...newTexts() };
+  buildActiveCatalog("en");
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");

@@ -5,14 +5,12 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
-const waveTexts = new URL("../../../../../.engine-i18n/wave5-P2.json", import.meta.url);
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
   pretendToBeVisual: true,
@@ -42,17 +40,7 @@ Object.assign(globalThis, {
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
-  {
-    ...buildActiveCatalog("en"),
-    // The texts of this wave wait outside the catalogs until one writer merges them.
-    ...(existsSync(waveTexts)
-      ? Object.fromEntries(
-          Object.entries(JSON.parse(readFileSync(waveTexts, "utf8")) as Record<string, { en: string }>).map(
-            ([key, { en }]) => [key, en],
-          ),
-        )
-      : {}),
-  };
+  buildActiveCatalog("en");
 
 // CSS has no behavior in this DOM test; the real list still mounts.
 registerHooks({
