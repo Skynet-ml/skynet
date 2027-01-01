@@ -10,6 +10,8 @@ const fake = vi.hoisted(() => ({
   refuses: false,
   damaged: false,
   calls: [] as string[][],
+  /** While it is a list, each answer to a query waits in it. */
+  held: null as (() => void)[] | null,
   read: (_file: string) => "",
 }));
 
@@ -33,6 +35,7 @@ vi.mock("node:child_process", async (original) => ({
     const task = fake.tasks.get(name);
     // Windows gives this number with or without its sign.
     if (task === undefined) return exit(args.includes("/HRESULT") ? 0x80070002 | 0 : 1);
+    if (fake.held) return void fake.held.push(() => exit(0, task));
     return exit(0, task);
   },
 }));
@@ -43,7 +46,7 @@ const TASK = "com.example.app.background-DESK-ann";
 let home: string;
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), "background-task-"));
-  Object.assign(fake, { refuses: false, damaged: false, read: (file: string) => fs.readFileSync(file).subarray(2).toString("utf16le") });
+  Object.assign(fake, { refuses: false, damaged: false, held: null, read: (file: string) => fs.readFileSync(file).subarray(2).toString("utf16le") });
   fake.tasks.clear();
   fake.calls.length = 0;
 });
@@ -123,4 +126,37 @@ it("turns off also when the user already deleted the task", async () => {
   await app.act("install");
   fake.tasks.clear();
   expect(await app.act("remove")).toEqual({ status: "off" });
+});
+
+it("does not hold a quit for a task that Windows will not start", async () => {
+  const app = start();
+  fake.refuses = true;
+  expect(await app.act("install")).toEqual(BROKEN);
+  expect(app.service.on()).toBe(false);
+  fake.refuses = false;
+  expect(await app.act("repair")).toEqual(RUNNING);
+  expect(app.service.on()).toBe(true);
+  fake.tasks.clear();
+  expect(await app.state()).toEqual(BROKEN);
+  expect(app.service.on()).toBe(false);
+
+  // The next start finds it out without the settings page. The task itself can start the app, so it is on until the answer is there.
+  const next = start().service;
+  expect(next.on()).toBe(true);
+  await vi.waitFor(() => expect(next.on()).toBe(false));
+});
+
+it("keeps the newest answer about the task", async () => {
+  const app = start();
+  await app.act("install");
+  fake.held = [];
+  const old = app.state();
+  await vi.waitFor(() => expect(fake.held).toHaveLength(1));
+  const [release] = fake.held;
+  fake.held = null;
+  fake.tasks.clear();
+  expect(await app.state()).toEqual(BROKEN);
+  release!();
+  await old;
+  expect(app.service.on()).toBe(false);
 });
