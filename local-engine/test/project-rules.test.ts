@@ -54,6 +54,7 @@ test("a project has its own mode, streaming, worktree rules and accounts", async
   const set = {
     permissionMode: "approval-required",
     responseStreaming: general.rules.responseStreaming === "turn" ? "paragraph" : "turn",
+    continueAfterRestart: !general.rules.continueAfterRestart,
     startFromRemote: !general.rules.startFromRemote,
     submodules: "none",
     worktreeCleanup,
@@ -63,8 +64,8 @@ test("a project has its own mode, streaming, worktree rules and accounts", async
   assert.deepEqual(names.filter((name) => !own.own.includes(name)), []);
   assert.deepEqual(own.rules, { ...general.rules, ...set, accounts: { ...general.rules.accounts, turns_b: false } });
   assert.deepEqual(
-    [(await chatSettings.get()).responseStreaming, (await worktrees.settings()).startFromRemote, (await worktrees.settings()).submodules, (await storage.cleanup()).worktreeAfterDays],
-    [general.rules.responseStreaming, general.rules.startFromRemote, general.rules.submodules, null],
+    [(await chatSettings.get()).responseStreaming, (await chatSettings.get()).continueAfterRestart, (await worktrees.settings()).startFromRemote, (await worktrees.settings()).submodules, (await storage.cleanup()).worktreeAfterDays],
+    [general.rules.responseStreaming, general.rules.continueAfterRestart, general.rules.startFromRemote, general.rules.submodules, null],
   );
 
   // A change of one account keeps the choice for the other.
@@ -90,7 +91,7 @@ test("a wrong rule changes nothing", async () => {
   const { projectRules } = run.chat;
   const before = await projectRules.get(run.folder);
   await assert.rejects(projectRules.change(run.folder, { set: { doneAfterDays: 91 } }), { code: "invalid" });
-  for (const set of [{ permissionMode: "free" }, { submodules: "some" }, { startFromRemote: 1 }, { accounts: { turns_a: "off" } }, { worktreeCleanup: { ...before.rules.worktreeCleanup, worktreeAfterDays: 0 } }])
+  for (const set of [{ permissionMode: "free" }, { submodules: "some" }, { startFromRemote: 1 }, { continueAfterRestart: "yes" }, { accounts: { turns_a: "off" } }, { worktreeCleanup: { ...before.rules.worktreeCleanup, worktreeAfterDays: 0 } }])
     await assert.rejects(projectRules.change(run.folder, { set: set as never }), { code: "invalid" });
   await assert.rejects(projectRules.change(run.folder, { reset: ["other" as never] }), { code: "invalid" });
   assert.deepEqual(await projectRules.get(run.folder), before);

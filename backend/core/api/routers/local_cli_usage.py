@@ -59,7 +59,7 @@ from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_account_quotas, read_cli_quotas, read_first_droid_quota, use_cli_reset
-from ...local.cli_token_pricing import OwnPrices, own_prices
+from ...local.cli_token_pricing import OwnPrices, own_prices, pricing_status, rate_table
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_progress, read_token_usage
 from ...local.cli_usage import WINDOWS, empty_window, local_cli_usage
 from ...local.t3.client import T3EngineError
@@ -99,7 +99,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
-        ``GET /local/cli-usage/tokens``,
+        ``GET /local/cli-usage/tokens``, ``POST /local/cli-usage/prices/refresh``,
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
         ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``,
@@ -271,6 +271,19 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return read_token_usage(
             days, tz, state_dir=settings.local_state_dir, span=(since, until), account=only, read_id=read, own=own
         )
+
+    @router.post("/local/cli-usage/prices/refresh", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def refresh_prices(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Read the public model prices again. The request holds no user data.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            The document from :func:`pricing_status`; its status is not ``fresh`` when no new prices came.
+        """
+        del user
+        return pricing_status(rate_table(settings.local_state_dir, refresh=True))
 
     @router.get("/local/cli-usage/tokens/progress", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_token_usage_progress(

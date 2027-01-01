@@ -51,9 +51,11 @@ from ..constants import WAKE_MARK
 from ..local import cli_accounts, cli_mcp_state
 from ..local.cli_catalog import CLI_PROVIDER_IDS
 from ..local.picked_folders import PICKED_FOLDERS_FILE, is_picked
+from ..local.t3 import own_modes
 from ..local.t3.client import T3EngineError
 from ..local.t3.engine import get_engine
 from ..local.t3.tools import CHAT_MODES, WORKING
+from ..local.t3.turn_context import own_text
 from ..local.t3.turns import PERMISSION_MODES as ENGINE_MODES
 from ..local.t3.turns import (
     ChatBusyError,
@@ -344,7 +346,7 @@ def _engine_message(message: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": message["id"],
         "role": message["role"],
-        "content": message["text"],
+        "content": own_text(message["text"]),
         "created_at": message["createdAt"],
         "tool_calls": list(calls.values()),
     }
@@ -1310,7 +1312,11 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 if not any(turn.run is not None and not turn.finished for turn in turns):
                     raise ToolError("no_turn_to_steer: no turn of this server runs in the chat. Use delivery 'queue'.")
                 steer = {"messageId": _engine_id(key), "text": message, "delivery": "steer"}
-                await control.ask_engine("turns", "send", chat.id, steer)
+                try:
+                    async with own_modes.for_user(get_engine().client(), chat.id, joins=True):
+                        await control.ask_engine("turns", "send", chat.id, steer)
+                except T3EngineError as error:
+                    raise ToolError(f"{error.code}: {error.message}") from error
                 return {"chat_id": chat.id, "status": "steered", "next": _WAIT_HINT}
             turn = await control.submit(
                 principal,

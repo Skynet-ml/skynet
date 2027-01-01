@@ -6324,6 +6324,34 @@ async def test_stored_chat_turn_offers_the_connection_tools_and_browse_runs_unas
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("hf__dataset_browse", "ok")]
+    assert "own" not in ends[0]
+
+
+@pytest.mark.asyncio
+async def test_only_skynets_own_tools_mark_their_results(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The panel acts on marked results only, so a connector gets no mark and Skynet's import keeps it."""
+    events: list[dict] = []
+
+    await _linked_turn(
+        _linked_chat(monkeypatch, imported=[]),
+        [
+            ("hf__dataset_browse", {"query": "squad"}),
+            ("huggingface_import", {"ref": "squad"}),
+            ("submit", {"assistant_message": "Done."}),
+        ],
+        events,
+        trust_mode="full_access",
+    )
+
+    marks = {e["data"]["tool"]: e["data"].get("own") for e in events if e["event"] == "tool_end"}
+    assert marks == {"hf__dataset_browse": None, "huggingface_import": True}
+
+
+def test_the_panel_knows_every_tool_that_writes_the_form() -> None:
+    """The panel's copy of the list decides which results may write the form."""
+    source = (_REPO_ROOT / "frontend/src/features/agent-panel/lib/screen-agent.ts").read_text()
+    listed = source[source.index("export const FORM_TOOLS") :].split("]);", 1)[0]
+    assert set(re.findall(r'^  "(\w+)",', listed, flags=re.MULTILINE)) == generalist_module.FORM_RESULT_TOOLS
 
 
 @pytest.mark.asyncio

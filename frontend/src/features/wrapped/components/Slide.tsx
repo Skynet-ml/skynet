@@ -4,19 +4,23 @@ import type { ReactNode } from "react";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
-import { familyStory, monthlyPace, shownFamilies, type Family, type SlideId } from "../lib/slides";
-import type { WrappedReport } from "../types";
+import { bestRanking, familyStory, monthlyPace, shownFamilies, type Family, type SlideId } from "../lib/slides";
+import type { Ranking, WrappedReport } from "../types";
 import { Bars, Columns, Runs, Shares } from "./visuals";
 
 interface Content {
   headline: string;
   detail?: string;
   visual?: ReactNode;
+  /** It holds a comparison with other people, so the slide has to say with whom. */
+  isCompared?: boolean;
 }
 
 const DAY_HOURS = 24;
 /** T3 shows no more: a longer list does not fit a phone. */
 const LAUNCHES = 8;
+
+const SHARE_STATS: ReadonlyArray<Ranking["stat"]> = ["night", "early", "weekend", "phone"];
 
 /** Product names. They are the same in each language. */
 const FAMILY_NAMES: Record<Exclude<Family, "other">, string> = {
@@ -53,6 +57,15 @@ function formats() {
   return {
     count: (value: number) => number.format(value),
     percent: (value: number) => percent.format(value),
+    /** The share of people below a place. The rarest places need a decimal. */
+    below: (topPercent: number) =>
+      new Intl.NumberFormat(locale, {
+        style: "percent",
+        maximumFractionDigits: topPercent < 1 ? 1 : 0,
+      }).format((100 - topPercent) / 100),
+    /** Some places compare a number, and some a share of the prompts. */
+    place: (stat: Ranking["stat"], value: number) =>
+      (SHARE_STATS.includes(stat) ? percent : number).format(value),
     usd: (value: number) => usd.format(value),
     /** Whole hours for two days, then days. */
     wait: (hours: number) =>
@@ -75,10 +88,17 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
     case "start":
       return {
         headline: msg("wrapped.start", { year: report.year, count: f.count(report.prompts) }),
-        detail: msg("wrapped.start_more", {
-          chats: f.count(report.chatsDone),
-          days: f.count(report.daily.length),
-        }),
+        detail: [
+          msg("wrapped.start_more", {
+            chats: f.count(report.chatsDone),
+            days: f.count(report.daily.length),
+          }),
+          report.startedBeforePercent !== undefined &&
+            msg("wrapped.started_before", { share: f.percent(report.startedBeforePercent / 100) }),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        isCompared: report.startedBeforePercent !== undefined,
       };
     case "families": {
       const families = report.families ?? [];
@@ -136,9 +156,12 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
             msg("wrapped.spend_peak", { day: f.day(spend.peakDay.day), usd: f.usd(spend.peakDay.usd) }),
           spend.recentUsd !== undefined &&
             msg("wrapped.spend_recent", { usd: f.usd(spend.recentUsd) }),
+          spend.topPercent !== undefined &&
+            msg("wrapped.more_than", { share: f.below(spend.topPercent) }),
         ]
           .filter(Boolean)
           .join(" "),
+        isCompared: spend.topPercent !== undefined,
         visual: <Bars marks={marks.map((mark) => ({ ...mark, shown: f.usd(mark.value) }))} />,
       };
     }
@@ -265,11 +288,35 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
         ),
       };
     }
-    case "agents":
+    case "ranking": {
+      const best = bestRanking(report);
+      if (!best) return null;
+      const marks = [
+        { label: msg("wrapped.you"), value: best.value },
+        { label: msg("wrapped.typical"), value: best.typical },
+      ];
+      return {
+        headline: msg(`wrapped.ranking_${best.stat}`, { value: f.place(best.stat, best.value) }),
+        detail: msg("wrapped.more_than", { share: f.below(best.topPercent) }),
+        visual: (
+          <Bars marks={marks.map((mark) => ({ ...mark, shown: f.place(best.stat, mark.value) }))} />
+        ),
+        isCompared: true,
+      };
+    }
+    case "agents": {
+      const place = report.rankings?.find(({ stat }) => stat === "agents");
       return {
         headline: msg("wrapped.agents", { count: f.count(report.peakAgents) }),
-        detail: msg("wrapped.agents_more"),
+        detail: [
+          msg("wrapped.agents_more"),
+          place && msg("wrapped.more_than", { share: f.below(place.topPercent) }),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        isCompared: place !== undefined,
       };
+    }
     case "away": {
       const { away } = report;
       if (!away) return null;
@@ -319,11 +366,21 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
         ),
       };
     }
-    case "title":
+    case "title": {
+      // The engine gives the title for the rarest place.
+      const first = report.rankings?.[0];
       return {
         headline: msg(`wrapped.title_${report.title}`),
-        detail: msg(`wrapped.title_${report.title}_why`),
+        detail: [
+          msg(`wrapped.title_${report.title}_why`),
+          first && msg(`wrapped.ranking_${first.stat}`, { value: f.place(first.stat, first.value) }),
+          first && msg("wrapped.more_than", { share: f.below(first.topPercent) }),
+        ]
+          .filter(Boolean)
+          .join(" "),
+        isCompared: first !== undefined,
       };
+    }
   }
 }
 
@@ -331,6 +388,8 @@ function content(id: Exclude<SlideId, "finale">, report: WrappedReport): Content
 export function Slide({ id, report }: { id: Exclude<SlideId, "finale">; report: WrappedReport }) {
   const shown = content(id, report);
   if (!shown) return null;
+  const { compared } = report;
+  const { day } = formats();
   return (
     <div className="flex w-full flex-col gap-8">
       <div className="space-y-2">
@@ -343,6 +402,11 @@ export function Slide({ id, report }: { id: Exclude<SlideId, "finale">; report: 
         <p className="text-pretty text-muted-foreground">{shown.detail}</p>
       </div>
       {shown.visual}
+      {shown.isCompared && compared && (
+        <p className="text-pretty text-xs text-muted-foreground">
+          {msg("wrapped.compared", { from: day(compared.from), to: day(compared.to) })}
+        </p>
+      )}
     </div>
   );
 }

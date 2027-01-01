@@ -150,9 +150,16 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
     fs.renameSync(part, file);
   };
 
+  // A quit cannot wait for Windows, so it uses the last answer. Before the first one the task counts as good: it can be what started this app.
+  let works = true;
+  let asked = 0;
   const windowsState = async (): Promise<ServiceState> => {
     const now = state();
-    return now.status === "running" && !(await taskWorks(task)) ? { status: "broken", logPath: options.logPath } : now;
+    if (now.status !== "running") return now;
+    const turn = ++asked;
+    const answer = await taskWorks(task);
+    if (turn === asked) works = answer;
+    return answer ? now : { status: "broken", logPath: options.logPath };
   };
   const windowsAct = async (action: ServiceAction): Promise<ServiceState> => {
     if (action === "install" || action === "repair") {
@@ -178,10 +185,12 @@ export function setupBackgroundService(options: BackgroundServiceOptions): Backg
     return state();
   });
 
+  if (onWindows) void windowsState().catch((err: Error) => options.log(`background service: ${err.message}`));
+
   return {
     on: () => {
       try {
-        return state().status === "running";
+        return state().status === "running" && works;
       } catch (err) {
         // A quit must not fail because of the login item: the app then quits for real.
         options.log(`background service: ${err instanceof Error ? err.message : String(err)}`);

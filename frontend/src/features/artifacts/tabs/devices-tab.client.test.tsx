@@ -165,9 +165,12 @@ function SettingsPlace() {
   const { targetTab, targetFocus } = useSettingsModal();
   return <output>{`${targetTab}/${targetFocus}`}</output>;
 }
+let showPane: (shown: boolean) => void = () => {};
 function Pane({ chatKey = null }: { chatKey?: string | null }) {
   const [ref, setRef] = React.useState<string | null>(null);
-  const ctx = { chatKey, setTabRef: (_: string, next: string | null) => setRef(next) };
+  const [shown, setShown] = React.useState(true);
+  showPane = setShown;
+  const ctx = { chatKey, shown, setTabRef: (_: string, next: string | null) => setRef(next) };
   const tab = { id: "devices", kind: "devices", ref, pinned: false, preview: false };
   return <devicesTab.Body ctx={ctx as never} tab={tab as never} active />;
 }
@@ -654,4 +657,19 @@ void test("the floating window stays inside the view and keeps a usable size", a
   const view = { width: 800, height: 600 };
   assert.deepEqual(insideView({ x: 900, y: -50, width: 320, height: 420 }, view), { x: 468, y: 12, width: 320, height: 420 });
   assert.deepEqual(insideView({ x: 0, y: 0, width: 10, height: 10 }, view), { x: 12, y: 12, width: 240, height: 280 });
+});
+
+void test("a hidden pane stops the live screen of the open device, and a shown pane starts it again", async () => {
+  const engine = new Engine();
+  engine.devices = READY;
+  await mount(engine);
+  await openPhone(engine);
+  assert.ok(engine.streams.has("devices/openScreen"));
+  await React.act(async () => showPane(false));
+  await settle();
+  assert.ok(!engine.streams.has("devices/openScreen"), "no video for a pane that nobody sees");
+  await React.act(async () => showPane(true));
+  await settle();
+  assert.ok(engine.streams.has("devices/openScreen"));
+  assert.equal(engine.called("devices/openScreen").length, 2);
 });

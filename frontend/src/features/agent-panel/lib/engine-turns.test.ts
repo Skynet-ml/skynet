@@ -299,6 +299,21 @@ test("only the first turn has the workspace", async () => {
   await turn.end();
 });
 
+test("each message takes the setup screen along, and a new chat its remote repository", async () => {
+  const wizard_state = { wizard_screen: "artifact", repo_path: "/repo" };
+  const workspace = { repo_provider: "github", repository: "acme/app", repo_branch: null };
+  const message = { wizard_state, locale: "he", timezone: "Asia/Jerusalem", workspace };
+  const { input } = await engineTurn(request(message));
+  assert.deepEqual([input.wizardState, input.locale, input.timezone], [wizard_state, "he", "Asia/Jerusalem"]);
+  assert.deepEqual(input.repository, workspace);
+  world.known.add("open");
+  const next = (await engineTurn(request({ ...message, conversation_id: "open" }))).input;
+  assert.deepEqual(next.wizardState, wizard_state);
+  assert.equal("repository" in next, false);
+  const local = { repo_provider: "local", repo_path: "/repo", repository: null };
+  assert.equal("repository" in (await engineTurn(request({ workspace: local }))).input, false);
+});
+
 test("only a chat that is new to the engine takes the MCP switches along", async () => {
   const mcp_servers = { docs: false };
   world.known.add("open");

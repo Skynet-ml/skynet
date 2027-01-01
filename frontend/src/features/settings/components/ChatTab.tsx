@@ -76,6 +76,7 @@ import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading, SettingsRow } from "@/shar
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { projectOptions } from "../lib/project-options";
+import { AgentReportsRow } from "./AgentReportsRow";
 import { AnswerStreamingRow } from "./AnswerStreamingRow";
 import { ContinueChatsRow } from "./ContinueChatsRow";
 import { BrowserSettings } from "./BrowserSettings";
@@ -494,6 +495,7 @@ export function ChatTab() {
           <>
             <AnswerStreamingRow />
             <ContinueChatsRow />
+            <AgentReportsRow />
             <ChatDisplayRows />
             <PrefSwitch
               icon={SidebarSimple}

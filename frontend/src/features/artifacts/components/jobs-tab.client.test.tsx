@@ -975,3 +975,40 @@ void it("a tab that opens during the first read shows its progress and teaches n
     await view.unmount();
   }
 });
+
+/** Count the one-second clocks that run while `body` runs. */
+async function withClocks(body: (running: () => number) => Promise<void>) {
+  const { setInterval: start, clearInterval: stop } = dom.window;
+  const clocks = new Set<unknown>();
+  dom.window.setInterval = ((f: () => void, ms?: number) => {
+    const id = start(f, ms);
+    if (ms === 1_000) clocks.add(id);
+    return id;
+  }) as never;
+  dom.window.clearInterval = ((id: number) => {
+    clocks.delete(id);
+    stop(id);
+  }) as never;
+  try {
+    await body(() => clocks.size);
+  } finally {
+    Object.assign(dom.window, { setInterval: start, clearInterval: stop });
+  }
+}
+
+void it("counts no seconds while the host hides the pane", () =>
+  withClocks(async (running) => {
+    jobs = [job("j1")];
+    const pane = (shown: boolean) => <PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" shown={shown} />;
+    const view = await mount(pane(true));
+    await openKind("tasks");
+    try {
+      assert.equal(running(), 1);
+      await view.render(pane(false));
+      assert.equal(running(), 0);
+      await view.render(pane(true));
+      assert.equal(running(), 1);
+    } finally {
+      await view.unmount();
+    }
+  }));

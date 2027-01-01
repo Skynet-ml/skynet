@@ -46,6 +46,14 @@ function toScript(action: SettleAction, role: Role, others: readonly Script[]): 
   };
 }
 
+/** The list of a project after a general command changed. The project's own command stays, and only the copy changes. */
+function followGeneral(mine: readonly Script[] | undefined, old: string | undefined, next: Script | undefined, role: Role, general: readonly Script[]): { defaultProjectScripts?: readonly Script[] | undefined } {
+  if (!mine || JSON.stringify(mine.find((script) => has(script, role))) !== old) return {};
+  const others = without(mine, role);
+  const list = next && !others.some((script) => script.id === next.id) ? [...others, next] : others;
+  return { defaultProjectScripts: JSON.stringify(list) === JSON.stringify(general) ? undefined : list };
+}
+
 export function createProjectActions(context: Context): ActionsApi {
   const { connection, shell } = context;
   const ordered = inOrder();
@@ -71,8 +79,15 @@ export function createProjectActions(context: Context): ActionsApi {
   async function setAction(folder: string | undefined, role: Role, make: ((others: readonly Script[]) => Script) | null) {
     if (folder === undefined) {
       return ordered(async () => {
-        const others = without((await read()).defaultProjectScripts, role);
-        await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: make ? [...others, make(others)] : others } });
+        const before = (await read()).defaultProjectScripts;
+        const others = without(before, role);
+        const next = make ? make(others) : undefined;
+        const { projectSettingsOverrides } = await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultProjectScripts: next ? [...others, next] : others } });
+        // T3 never changes the copies in the lists of the projects, and runs the old command there.
+        const old = JSON.stringify(before.find((script) => has(script, role)));
+        for (const [project, { defaultProjectScripts: list }] of Object.entries(projectSettingsOverrides)) {
+          if (list) await changeProjectSettings(connection, project, (mine, { defaultProjectScripts: general }) => followGeneral(mine.defaultProjectScripts, old, next, role, general));
+        }
       });
     }
     make?.([]);

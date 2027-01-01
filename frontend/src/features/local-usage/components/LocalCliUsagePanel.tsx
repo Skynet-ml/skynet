@@ -14,7 +14,6 @@ import {
 import { useSettingsActions } from "@/features/settings";
 import { useCommandKey } from "@/shared/hooks/use-command-key";
 import { useWait, type Wait } from "@/shared/hooks/use-wait";
-import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -22,7 +21,6 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { DrawnCheck } from "@/shared/ui/icon-swap";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
-import { limitPercent } from "@/shared/lib/usage-limit";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -37,7 +35,6 @@ import {
 import { InfoRows } from "@/shared/ui/info-rows";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
-import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests of every
@@ -59,8 +56,6 @@ import {
   RESET_RESULT_KEYS,
   formatBalance,
   formatCount,
-  formatPercent,
-  formatReset,
   formatTimeLeft,
   type CliAccountUsage,
   type CliCredits,
@@ -89,7 +84,10 @@ import { CliUpdateControls } from "./CliUpdateControls";
 import { EmptyUsageBones } from "./EmptyUsageBones";
 import { HostNotice } from "./HostNotice";
 import { OwnPrices } from "./OwnPrices";
+import { PublicPrices } from "./PublicPrices";
+import { limitLabel, QuotaRow } from "./QuotaRow";
 import { TokenUsageBlocks, TokenUsageSkeleton } from "./TokenUsage";
+import { UsageSources } from "./UsageSources";
 
 const CLI_ORDER: readonly UsageCli[] = ["claude", "codex", "antigravity", "droid"];
 
@@ -113,62 +111,6 @@ const WINDOW_KEYS: Record<CliQuotaWindowKey, MessageKey> = {
   "7d": "localUsage.window.7d",
   month: "localUsage.window.month",
 };
-
-const LIMIT_KEYS: Partial<Record<string, MessageKey>> = {
-  "Monthly spend": "localUsage.limit.monthly_spend",
-  "Monthly credit limit": "localUsage.limit.monthly_credits",
-  "Monthly chat": "localUsage.limit.monthly_chat",
-};
-
-const GROUP_LIMIT_KEYS = {
-  session: "localUsage.limit.session",
-  weekly: "localUsage.limit.weekly",
-  monthly: "localUsage.limit.monthly",
-} as const satisfies Record<string, MessageKey>;
-
-/** Translate the words of a limit's name; model names, such as "Opus", stay as they are. */
-function limitLabel(name: string): string {
-  const key = LIMIT_KEYS[name];
-  if (key) return msg(key);
-  const [, group, window] = /^(.+) (session|weekly|monthly)$/.exec(name) ?? [];
-  if (!group) return name;
-  return msg(GROUP_LIMIT_KEYS[window as keyof typeof GROUP_LIMIT_KEYS], { name: group });
-}
-
-/** One limit as a bar: its name and reset time, the bar, and the percent used. */
-function QuotaRow({
-  label,
-  quota,
-  locale,
-}: {
-  label: string;
-  quota: CliModelLimit | CliQuotaWindow;
-  locale: string;
-}) {
-  const { usageLimitsAs } = useDevicePrefs();
-  const percent = limitPercent(quota.used_percent, usageLimitsAs);
-  const resets = quota.resets_at ? formatReset(quota.resets_at, locale) : null;
-  const tone =
-    quota.used_percent >= 100 ? "danger" : quota.used_percent >= 80 ? "warning" : "primary";
-  return (
-    <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4 gap-y-1">
-      <div className="min-w-0">
-        <p className="truncate text-sm font-medium">{label}</p>
-        {resets && (
-          <p className="text-xs text-muted-foreground">
-            {msg("localUsage.resets", { time: resets })}
-          </p>
-        )}
-      </div>
-      <ProgressBar value={percent} tone={tone} aria-label={label} />
-      <span className="text-sm tabular-nums text-muted-foreground">
-        {msg(usageLimitsAs === "left" ? "localUsage.left" : "localUsage.used", {
-          percent: formatPercent(percent, locale),
-        })}
-      </span>
-    </div>
-  );
-}
 
 /** The quota rows' first-read placeholder: bones in the rows' own grid, so the rows take their place with no jump. */
 function QuotaSkeleton({ id, name }: { id: string; name: string }) {
@@ -982,6 +924,8 @@ export function LocalCliUsagePanel() {
         onAllowUsage={onAllowUsage}
         onOpenCli={(cli) => openTo("clis", updateId(cli))}
       />
+      <UsageSources />
+      <PublicPrices pricing={tokenUsage.report?.pricing ?? null} onChanged={tokenUsage.reload} />
       <OwnPrices onChanged={tokenUsage.reload} />
       <CliUpdateControls />
     </div>

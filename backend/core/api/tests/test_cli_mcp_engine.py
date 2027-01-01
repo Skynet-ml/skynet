@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ...config import settings
+from ...local.t3 import own_modes
 from ...local.t3.client import T3RefusedError
 from .. import cli_mcp
 from .test_cli_mcp import MODEL, OTHER, USER, _agent, _start, mac
@@ -313,6 +315,19 @@ async def test_changes_go_to_the_engine(mac: SimpleNamespace, engine: FakeEngine
     assert mac.chats.calls == []
 
 
+async def test_an_agent_does_not_join_a_looser_unwatched_turn(
+    mac: SimpleNamespace, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The steer goes to the engine without a turn of its own, and it obeys the same rule."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    call = await _agent(mac, "full_access")
+    chat_id = (await _start(call, mac, "hold", permission_mode="full_access"))["chat_id"]
+    own_modes.remember(chat_id, "approval-required", "full-access", "m1")
+    refused = await call("send_message", chat_id=chat_id, message="also", client_request_id="s1", delivery="steer")
+    assert "another permission mode" in refused
+    assert engine.calls == []
+
+
 async def test_a_saved_effort_outside_the_own_list_still_works(mac: SimpleNamespace, engine: FakeEngine) -> None:
     """A chat keeps an effort that only the engine lists, and a new effort must be on the list."""
     call = await _agent(mac, "auto")
@@ -396,3 +411,10 @@ async def test_an_interrupt_reaches_a_turn_that_still_opens(
     ended = await call("wait_for_chat", chat_id=chat_id, timeout_seconds=5)
     assert ended["status"] == "idle"
     assert engine.calls == [("turns.stop", chat_id)]
+
+
+def test_a_read_message_has_no_notes_of_skynet() -> None:
+    """Another agent sees what the user wrote, not what Skynet put behind it."""
+    text = 'hello\n\n<skynet_context id="0123456789abcdef">\nnotes\n</skynet_context>'
+    message = {"id": "m", "role": "user", "text": text, "createdAt": "2026-12-01T00:00:00.000Z"}
+    assert cli_mcp._engine_message(message)["content"] == "hello"

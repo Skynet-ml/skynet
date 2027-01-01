@@ -65,6 +65,12 @@ interface Draft {
 }
 // Another file, tab or chat closes the editor; the text that is not saved must be there after it.
 const drafts = new Map<string, Draft>();
+// A save can end in an editor that is closed, while a new editor shows the same file.
+const draftReaders = new Set<() => void>();
+const readDrafts = (reader: () => void) => {
+  draftReaders.add(reader);
+  return () => void draftReaders.delete(reader);
+};
 
 /**
  * The files of a local chat's folder: the tree, a search in names and texts, and one file to read.
@@ -175,13 +181,17 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
   }, [loadIgnored, round]);
 
   const path = selected?.path ?? null;
+  // The last version of each file that a save gave: a read that started before it is older.
+  const written = React.useRef(new Map<string, ProjectFile>());
   React.useEffect(() => {
     if (path === null) return;
     let gone = false;
+    const before = written.current.get(path);
     source
       .read(path)
       .then((read) => {
-        if (!gone) setFile(read);
+        const now = written.current.get(path);
+        if (!gone) setFile(now && now !== before ? now : read);
       })
       .catch(() => {
         if (!gone) setFileFailed(true);
@@ -469,7 +479,10 @@ function Files({ folder, chatId }: { folder: string; chatId: string | null }) {
               file={shown}
               line={selected?.line ?? null}
               // A save can end after the person opened another file.
-              onFile={(next) => setFile((now) => (now?.path === next.path ? next : now))}
+              onFile={(next) => {
+                written.current.set(next.path, next);
+                setFile((now) => (now?.path === next.path ? next : now));
+              }}
             />
           ) : (
             <div className="relative">
@@ -516,7 +529,11 @@ function FileText({
   line: number | null;
   onFile: (file: ProjectFile) => void;
 }) {
-  const [draft, setDraft] = React.useState<Draft | null>(() => drafts.get(draftKey) ?? null);
+  const draft = React.useSyncExternalStore(
+    readDrafts,
+    () => drafts.get(draftKey) ?? null,
+    () => null,
+  );
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const { path, revision } = file;
@@ -527,12 +544,13 @@ function FileText({
   const keep = (next: Draft | null) => {
     if (next) drafts.set(draftKey, next);
     else drafts.delete(draftKey);
-    setDraft(next);
+    for (const read of draftReaders) read();
   };
   const change = (text: string) => {
     const from = draft?.revision ?? revision;
     if (from === null) return;
-    keep(text === saved && from === revision ? null : { text, revision: from });
+    // During a save the disk gets a new text, so the old one is a change too.
+    keep(!saving && text === saved && from === revision ? null : { text, revision: from });
   };
   const write = async (over: string) => {
     if (!save || !draft) return;

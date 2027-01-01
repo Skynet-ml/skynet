@@ -27,6 +27,20 @@ const TITLES = {
   regular: "regular",
 } as const satisfies Record<T3WrappedReport["title"], WrappedReport["title"]>;
 
+const STATS = {
+  agentsAtOnce: "agents",
+  tasksHandedOff: "handoffs",
+  agentMinutesPerPrompt: "minutes",
+  busiestDay: "busiest_day",
+  nightPrompts: "night",
+  earlyPrompts: "early",
+  weekendPrompts: "weekend",
+  phonePrompts: "phone",
+} as const satisfies Record<
+  T3WrappedReport["rankings"][number]["stat"],
+  NonNullable<WrappedReport["rankings"]>[number]["stat"]
+>;
+
 /** The story does not wait longer than T3's does for the usage of other tools, or for a linked computer. */
 const USAGE_PATIENCE_MS = 8000;
 const RESCAN_MS = 500;
@@ -174,7 +188,8 @@ export function createWrapped(
 
 /** Chat ids stay here: the summary makes a picture that people share. */
 export function toReport(report: T3WrappedReport): WrappedReport {
-  const { families, launches, mainModel, spend, handoffs, hours, away, longestThread, workday } = report;
+  const { families, launches, mainModel, spend, handoffs, hours, away, longestThread, workday, rankings, startedBeforePercent } = report;
+  const isCompared = rankings.length > 0 || startedBeforePercent !== undefined || spend?.topPercent !== undefined;
   return {
     year: report.year,
     prompts: report.prompts,
@@ -192,6 +207,7 @@ export function toReport(report: T3WrappedReport): WrappedReport {
         models: spend.models.map(({ model, usd }) => ({ model: model.name, usd })),
         restUsd: spend.restUsd,
         ...(spend.recentUsd >= 1 && { recentUsd: spend.recentUsd }),
+        ...(spend.topPercent !== undefined && { topPercent: spend.topPercent }),
         ...(spend.peakDay && { peakDay: { day: spend.peakDay.day, usd: spend.peakDay.usd } }),
       },
     }),
@@ -217,6 +233,12 @@ export function toReport(report: T3WrappedReport): WrappedReport {
     ...(workday && {
       workday: { day: workday.day, agentHours: workday.agentHours, chats: workday.threads.map(({ hours: spent }) => spent) },
     }),
+    // T3 compares on this computer, with fixed numbers that come with it.
+    ...(isCompared && { compared: { from: report.comparedFrom, to: report.comparedTo } }),
+    ...(rankings.length > 0 && {
+      rankings: rankings.map(({ stat, value, typical, topPercent }) => ({ stat: STATS[stat], value, typical, topPercent })),
+    }),
+    ...(startedBeforePercent !== undefined && { startedBeforePercent }),
     title: TITLES[report.title],
   };
 }

@@ -13,6 +13,8 @@ import type { Context } from "./context.ts";
 import { iso, postToEngine } from "./engine-http.ts";
 import { answersAs } from "./linked-engine.ts";
 import {
+  ChildProcess,
+  ChildProcessSpawner,
   Effect,
   Layer,
   Logger,
@@ -128,6 +130,16 @@ const checkCommand = ({ alias, username, port }: SshTarget) => ["ssh", ...(port 
 /** T3 logs addresses and the output of `ssh`, and stdout belongs to `main.ts`. */
 const silent = Logger.layer([]);
 
+/** T3's tunnel names no address of this computer, so `GatewayPorts` in the user's SSH config could open it to the network. */
+const loopbackTunnels = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+    ChildProcessSpawner.make((command) =>
+      spawner.spawn(command._tag === "StandardCommand" && command.args.includes("-L") ? ChildProcess.make(command.command, ["-o", "GatewayPorts=no", ...command.args], command.options) : command),
+    ),
+  ),
+);
+
 const UNREACHABLE = /could not resolve|connection (?:refused|closed|reset|timed out)|operation timed out|no route to host|network is unreachable|host is down|command timed out/i;
 
 function toFailure(error: unknown, target: SshTarget): SshFailure {
@@ -175,6 +187,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       }),
       resolveLauncherId: Effect.sync(() => (folder ? launcherId(join(folder, "skynet-ssh-launcher-id")) : null)),
     }).pipe(
+      Layer.provideMerge(loopbackTunnels),
       Layer.provideMerge(Layer.mergeAll(nodeServicesLayer, nodeCryptoLayer, fetchHttpLayer, netLayer)),
       Layer.provideMerge(silent),
     ),
@@ -228,7 +241,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
     mayAsk: () => boolean,
     signal: AbortSignal,
     options: { readonly issuePairingToken: boolean; readonly claimTunnel?: boolean },
-  ): Promise<{ readonly target: Target; readonly httpBaseUrl: string; readonly pairingToken: string | null; readonly tunnelClaim?: string }> => {
+  ): Promise<{ readonly target: Target; readonly httpBaseUrl: string; readonly pairingToken: string | null; readonly tunnelClaim?: string; readonly remoteServerKind?: "external" | "managed" }> => {
     const { environment, managedPolicy } = await connection.call(WS_METHODS.serverGetConfig, {});
     // T3 refuses the link in the end. Nothing may be installed on the other computer before that.
     if (managedPolicy?.limits?.linkedEnvironments === false) throw new LocalChatError("refused", "Linked computers are off.", { reason: "disabled" });
@@ -238,6 +251,7 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       if (managedPolicy !== undefined) throw new LocalChatError("refused", "WSL is off on a managed computer.", { reason: "disabled" });
       const found = await wsl();
       if (!found) throw new WslError("This computer has no WSL.");
+      signal.throwIfAborted();
       return { target, ...(await found.ensure(target.alias, version, options, signal)) };
     }
     return runtime.runPromise(
@@ -245,6 +259,9 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       { signal },
     );
   };
+
+  const disconnect = (target: Target) =>
+    runtime.runPromise(Effect.flatMap(SshEnvironmentManager, (manager) => manager.disconnectEnvironment(target)).pipe(Effect.provideService(SshPasswordPrompt, promptFor(() => false))));
 
   /** The code of the launcher opens a session there, and that session makes the code of the link. */
   const link = async (url: string, code: string, signal: AbortSignal): Promise<{ readonly environmentId: string; readonly name: string }> => {
@@ -344,21 +361,33 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
       const there = await ensure(target, () => true, stop.signal, { issuePairingToken: true, claimTunnel: true });
       claim = there.tunnelClaim;
       const { environmentId, name } = await link(there.httpBaseUrl, there.pairingToken!, stop.signal);
-      if (closed || stop.signal.aborted) {
-        await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
-        return;
-      }
-      computers.get(environmentId)?.running?.stop.abort();
+      const before = computers.get(environmentId);
       const { alias, hostname, username, port } = there.target;
-      computers.set(environmentId, { environmentId, name, target: target.wsl ? target : { alias, hostname, username, port }, status: "connected", problem: null, url: there.httpBaseUrl, asks: false, failures: 0, nextTry: 0 });
+      try {
+        stop.signal.throwIfAborted();
+        computers.set(environmentId, { environmentId, name, target: target.wsl ? target : { alias, hostname, username, port }, status: "connected", problem: null, url: there.httpBaseUrl, asks: false, failures: 0, nextTry: 0 });
+        save();
+      } catch (error) {
+        if (before) {
+          // The link leads to the new address now. `bring` makes it right again.
+          computers.set(environmentId, before);
+          if (!closed) void bring(before);
+        } else {
+          computers.delete(environmentId);
+          await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
+        }
+        throw error;
+      }
+      before?.running?.stop.abort();
       kept = true;
       if (adding === one) adding = null;
-      save();
+      // T3 has one tunnel for each address. "managed" says that the engine there belongs to the new address now, so this does not stop it.
+      if (before && !before.target.wsl && before.target.alias !== alias && there.remoteServerKind === "managed") void disconnect(before.target).catch(() => {});
     } catch (error) {
-      // A Linux system that is not in the list needs to stay awake no longer.
-      if (target.wsl && ![...computers.values()].some((other) => other.target.wsl && other.target.alias === target.alias)) (await foundWsl)?.release(target.alias);
       if (adding === one && !stop.signal.aborted) one.problem = toFailure(error, target);
     } finally {
+      // A Linux system that is not in the list needs to stay awake no longer.
+      if (target.wsl && ![...computers.values()].some((other) => other.target.wsl && other.target.alias === target.alias)) (await foundWsl)?.release(target.alias);
       if (claim !== undefined) {
         const settled = claim;
         await runtime.runPromise(Effect.flatMap(SshEnvironmentManager, (manager) => manager.finishTunnelClaim(settled, kept))).catch(() => {});
@@ -422,20 +451,30 @@ export function createSshComputers({ connection }: Pick<Context, "connection">, 
     async remove(environmentId) {
       const computer = known(environmentId);
       computers.delete(environmentId);
-      save();
       computer.running?.stop.abort();
       tell();
-      const { links } = await connection.call(WS_METHODS.peerLinksList, {});
-      if (links.some((one) => one.environmentId === environmentId)) await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
+      try {
+        // A reconnect can be past its last stop. Its link must be there before the list is read.
+        await computer.running?.work;
+        const { links } = await connection.call(WS_METHODS.peerLinksList, {});
+        if (links.some((one) => one.environmentId === environmentId)) await connection.call(WS_METHODS.peerLinksUnlink, { environmentId: id(environmentId) });
+        save();
+      } catch (error) {
+        // The computer stays in the list, so the user can try again.
+        if (!computers.has(environmentId)) {
+          if (computer.status === "connecting") computer.status = "offline";
+          computers.set(environmentId, computer);
+        }
+        tell();
+        throw error;
+      }
       try {
         if (computer.target.wsl) {
           const found = await wsl();
           await found?.stop(computer.target.alias);
           return { stoppedThere: found !== null };
         }
-        await runtime.runPromise(
-          Effect.flatMap(SshEnvironmentManager, (manager) => manager.disconnectEnvironment(computer.target)).pipe(Effect.provideService(SshPasswordPrompt, promptFor(() => false))),
-        );
+        await disconnect(computer.target);
         return { stoppedThere: true };
       } catch {
         return { stoppedThere: false };

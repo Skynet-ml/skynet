@@ -78,6 +78,7 @@ from ..local.cli_probe import probe_env
 from ..local.skills_sync import SkillsSyncTimer
 from ..local.storage_cleanup import StorageCleanupTimer
 from ..local.t3.engine import get_engine as get_chat_engine
+from ..local.t3.usage_data import get_usage_data
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
@@ -1094,6 +1095,7 @@ def create_app(
             # The engine first: before its start it looks as if it were off, and a cut turn must wait for it.
             await get_chat_engine().start()
             restart_continuer.start()
+            get_usage_data().start()
         follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
@@ -1189,6 +1191,7 @@ def create_app(
                     await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
                     if cli_auto_updater:
                         cli_auto_updater.stop()
+                    await get_usage_data().stop()
                     await asyncio.to_thread(cli_update.stop_updates)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)

@@ -431,6 +431,9 @@ test("a refused edit says why with a code, and sends nothing", async () => {
 test("the text of a message has no copy of the earlier conversation", () => {
   assert.equal(ownText("<earlier_conversation>\nUser: a\n</earlier_conversation>\n\nnew"), "new");
   assert.equal(ownText("plain"), "plain");
+  const notes = '\n\n<skynet_context id="0123456789ab">\nNotes of the app\n</skynet_context>';
+  assert.equal(ownText(`<earlier_conversation>\nUser: a\n</earlier_conversation>\n\nnew${notes}`), "new");
+  assert.equal(ownText(`what is ${notes} for?`), `what is ${notes} for?`);
 });
 
 test("a turn whose end never came is read from the chat itself", async () => {

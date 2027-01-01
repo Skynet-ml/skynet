@@ -19,7 +19,7 @@ function DevicesBody({ ctx, tab, active }: TabProps) {
       chatId={ctx.chatKey !== null && isEngineChat(ctx.chatKey) ? ctx.chatKey : null}
       openId={tab.ref}
       onOpen={(id) => ctx.setTabRef?.(tab.id, id)}
-      active={active}
+      active={active && ctx.shown !== false}
       onSettings={() => openTo("code", DEVICES_FOCUS)}
     />
   );

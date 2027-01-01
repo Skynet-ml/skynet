@@ -5,7 +5,7 @@ from typing import Any
 
 from .client import T3EngineError
 
-_SOURCE_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")
+_SOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _REFERENCE = re.compile(r"op://[^\r\n]{1,1019}")
 _LONGEST_NAME = 256
 

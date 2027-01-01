@@ -143,6 +143,7 @@ let calls: Array<{ path: string; body: Record<string, unknown> }> = [];
 /** The refusal of a path, by its end. */
 let refuse: Record<string, string> = {};
 let engine = "ready";
+let policy: unknown = null;
 /** The open stream of the side chat, so that a test can send what the engine sends. */
 let stream: ReadableStreamDefaultController<Uint8Array> | null = null;
 const push = (value: unknown) =>
@@ -153,6 +154,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ path: pathname, body });
   const refused = Object.entries(refuse).find(([end]) => pathname.endsWith(end));
   if (refused) return Response.json({ code: refused[1], reason: "x" }, { status: 409 });
+  if (pathname.endsWith("/managedPolicy/get")) return Response.json({ result: policy });
   if (pathname.endsWith("/projectRules/get")) return Response.json({ result: null });
   if (pathname.endsWith("/engine/status")) return Response.json({ state: engine });
   if (pathname.endsWith("/engine/fork"))
@@ -184,6 +186,7 @@ const { draftSideChat, requestSideChat } = await import("@/features/side-chats")
 const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime");
 const { markPaneTabShown, PANE_TAB_OPEN_EVENT } = await import("@/features/artifacts/tabs/registry");
 const { setDevicePrefs } = await import("@/shared/lib/device-prefs");
+const { PROVIDERS_CHANGED_EVENT } = await import("@/features/local-runtime");
 // The side pane of the real app answers that it opened the tab.
 window.addEventListener(PANE_TAB_OPEN_EVENT, () => markPaneTabShown());
 const visited: string[] = [];
@@ -202,6 +205,7 @@ beforeEach(() => {
   calls = [];
   refuse = {};
   engine = "ready";
+  policy = null;
   toasts.length = 0;
   visited.length = 0;
   localStorage.clear();
@@ -489,3 +493,49 @@ void test("the open side chat stays open while another tab shows", async () => {
   await show(true);
   assert.match(text(), /Because it is short\./);
 });
+
+const WITHOUT_CLAUDE = { organization: "Acme", lockedSettings: [], values: {}, limits: { allowedDrivers: ["codex"] } };
+
+void test("a policy that does not allow the CLI stops a side question, and its text waits in the message box", async () => {
+  seed(chat({}));
+  policy = WITHOUT_CLAUDE;
+  await mount();
+  await React.act(async () => askSideChat("main", "What is a tree id?"));
+  await wait(300);
+  assert.deepEqual(sent("/engine/turns"), []);
+  assert.deepEqual(toasts, ["Acme does not allow Claude Code."]);
+  const box = () => document.querySelector(".ProseMirror")?.textContent ?? "";
+  assert.match(box(), /What is a tree id\?/);
+  await React.act(async () => document.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+  await wait(300);
+  assert.deepEqual(sent("/engine/turns"), []);
+  assert.equal(toasts.length, 2);
+  assert.match(box(), /What is a tree id\?/, "the text that did not go out stays");
+});
+
+for (const allowed of [false, true])
+  void test(`a late answer ${allowed ? "goes out" : "stays when the policy does not allow the CLI"}`, async () => {
+    seed(chat({}));
+    await mount();
+    await React.act(async () => askSideChat("main", "Pick one"));
+    await wait(300);
+    const [turn] = sent("/engine/turns");
+    const asked = { ...message("user", "Pick one"), id: turn?.messageId };
+    await push({ type: "snapshot", snapshot: { ...snapshot(String(turn?.chatId)), activeTurnId: "turn-1", messages: [asked] } });
+    const frame = (sequence: number, event: string, data: object) =>
+      push({ type: "frame", turnId: "turn-1", sequence, frame: { event, data } });
+    const question = { id: "q", header: "Color", question: "Which color?", options: [{ label: "Blue" }, { label: "Red" }] };
+    await frame(1, "user_input_request", { request_id: "ask-1", questions: [question] });
+    await frame(2, "user_input_resolved", { request_id: "ask-1", expired: true });
+    await wait();
+    policy = allowed ? { ...WITHOUT_CLAUDE, limits: {} } : WITHOUT_CLAUDE;
+    await React.act(async () => void window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT)));
+    await wait();
+    refuse = { "/approvals/answerQuestion": "not_found" };
+    const blue = [...document.querySelectorAll<HTMLElement>("button, [role=radio]")].find((each) => each.textContent?.includes("Blue"));
+    await React.act(async () => blue!.click());
+    await wait(500);
+    assert.equal(/Which color\?/.test(text()), !allowed, "a refused answer keeps its card");
+    assert.deepEqual(toasts, allowed ? [] : ["Acme does not allow Claude Code."]);
+    assert.equal(calls.filter((call) => JSON.stringify(call.body).includes("Blue")).length > 0, allowed);
+  });

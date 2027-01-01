@@ -291,6 +291,13 @@ export interface EngineTurnInput {
   readonly delivery?: SendInput["delivery"];
   /** The MCP servers that are on or off in a new chat. A chat of the engine has its own. */
   readonly mcpServers?: McpSwitches;
+  /** The form of the setup screen that sends the message. */
+  readonly wizardState?: object;
+  /** The language and time zone of the screen. */
+  readonly locale?: string;
+  readonly timezone?: string;
+  /** The remote repository of a new chat, which the engine does not know. */
+  readonly repository?: { readonly repo_provider: string; readonly repository: string; readonly repo_branch: string | null };
 }
 
 /** Starts a turn and gives the chat id. */

@@ -78,6 +78,15 @@ test("a source is added, tested, renamed and removed", async () => {
   await assert.rejects(secretSources.remove("work-vault"), { code: "not_found" });
 });
 
+test("of two sources with one name at the same time, one is refused", async () => {
+  const { secretSources } = chat;
+  const both = await Promise.allSettled(["first", "second"].map((account) => secretSources.save({ name: "1Password", account })));
+  assert.deepEqual(both.map(({ status }) => status), ["fulfilled", "rejected"]);
+  assert.equal((both[1] as PromiseRejectedResult).reason.reason, "taken");
+  assert.deepEqual(await sources(), [{ id: "1password", name: "1Password", account: "first", uses: [] }]);
+  await secretSources.remove("1password");
+});
+
 test("a secret that is pasted as a reference does not come back in the error", async () => {
   await assert.rejects(chat.secretSources.check({ provider: "x", reference: VALUE }), (error: Error & { reason?: string }) => {
     assert.equal(error.reason, "reference");

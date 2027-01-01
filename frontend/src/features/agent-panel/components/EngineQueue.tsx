@@ -5,6 +5,7 @@ import { toast } from "react-toastify";
 
 import { engineCall } from "@/features/local-engine";
 import { knownEngineChat, onEngineChats } from "@/features/local-engine/chats";
+import { ownText, withoutContext } from "@/features/local-engine/turns";
 import { commandOf } from "@/shared/lib/key-rules";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { reachesControl } from "@/shared/ui/agent/composer-keys";
@@ -74,12 +75,16 @@ export function EngineQueue({
   const waits = queued.length > 0;
   // A read that started before a change shows the queue of that time, so its answer is dropped.
   const age = React.useRef(0);
+  // Skynet's notes for the agent behind each message. An edit keeps them.
+  const contexts = React.useRef<ReadonlyMap<string, string>>(new Map());
 
   const read = React.useCallback(async () => {
     const mine = ++age.current;
     try {
       const chat = await engineCall<{ queued: readonly Waiting[] }>("threads", "get", chatId);
-      if (mine === age.current) setQueued(chat.queued);
+      if (mine !== age.current) return;
+      contexts.current = new Map(chat.queued.map(({ turnId, text }) => [turnId, text.slice(withoutContext(text).length)]));
+      setQueued(chat.queued.map((one) => ({ ...one, text: ownText(one.text) })));
     } catch {
       // The next read asks again.
     }
@@ -111,7 +116,7 @@ export function EngineQueue({
       await engineCall("turns", method, chatId, ...args);
       // Before the next read: a message that the user removed or saved leaves no edit to keep.
       const now = openEdits.get(chatId);
-      if (now?.turnId === args[0] && (method === "cancelQueued" || (method === "editQueued" && now?.text.trim() === args[1])))
+      if (now?.turnId === args[0] && (method === "cancelQueued" || (method === "editQueued" && now?.text.trim() === ownText(String(args[1])))))
         setEdit(null);
     } catch {
       toast.error(msg("agent.engine_queue.failed"));
@@ -243,7 +248,7 @@ export function EngineQueue({
           className="mx-3 flex flex-col gap-2 border border-b-0 border-border bg-muted/40 p-2"
           onSubmit={(event) => {
             event.preventDefault();
-            void change("editQueued", editing.turnId, editing.text.trim());
+            void change("editQueued", editing.turnId, editing.text.trim() + (contexts.current.get(editing.turnId) ?? ""));
           }}
         >
           <Textarea

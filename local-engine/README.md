@@ -14,7 +14,8 @@ The build reads the same commit from `desktop/engine/pin.json`. Change both toge
 - `parity/`: each T3 feature with Skynet's decision. `parity/check.ts` fails when T3 has a new or changed feature.
 - `test/`, `fake/`: tests against the real T3 server with fake CLIs. They never start a real CLI.
 - `python/`: the Python client and its tests. `backend/core/local/t3/client.py` is a copy of the client.
-- `docs/`, `CONTRACT.md`: notes from the first version. There, `adapter/` means this folder and `t3/pin` the T3 checkout.
+- `CONTRACT.md`: the rules and the traps that the types do not show.
+- `docs/`: notes from the first version. There, `adapter/` means this folder and `t3/pin` the T3 checkout.
 
 `frontend/src/features/local-engine/types.ts` and `chat-stream.ts` are copies of the files in `src/`.
 Copy them again after a change here.

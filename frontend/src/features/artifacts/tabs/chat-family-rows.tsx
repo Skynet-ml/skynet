@@ -98,13 +98,21 @@ export function relatedChats(members: readonly FamilyMember[]): readonly FamilyM
 function MergeBack({ chatId, into, title }: { chatId: string; into: string; title: string }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
+  // The merge can end after the person opened another chat or tab, and must not move them then.
+  const here = React.useRef(false);
+  React.useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
   const label = formatMsg("chat_family.merge_back", { title });
   const merge = async () => {
     setBusy(true);
     try {
       await engineCall("threads", "mergeBack", chatId);
       toast.success(msg("chat_family.merged"));
-      router.push(chatHref(into));
+      if (here.current) router.push(chatHref(into));
     } catch (error) {
       const refused = error instanceof EngineError && error.code === "refused";
       toast.error(msg(refused ? "side_chats.add_refused" : "chat_family.merge_failed"));

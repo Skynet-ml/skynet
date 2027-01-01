@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...local import cli_quota, cli_session, cli_update
+from ...local.cli_token_pricing import RateTable
 from ...local.t3.client import T3EngineError
 from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -411,3 +412,25 @@ def test_the_report_uses_the_prices_that_the_engine_keeps(monkeypatch: pytest.Mo
     )
     assert _client().get("/local/cli-usage/tokens").json() == {"own": ["m"] if state == "ready" else []}
     assert asked == ([] if state == "off" else [("usage", "prices")])
+
+
+def test_the_price_refresh_reads_new_prices_only_in_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route asks for new prices and returns their time; a hosted backend has no such route."""
+    asked: list[bool] = []
+
+    def rate_table(_state_dir: str, *, refresh: bool = False) -> RateTable:
+        """Record the request and answer with an empty table."""
+        asked.append(refresh)
+        return RateTable({}, "cached", 1_000)
+
+    monkeypatch.setattr(local_cli_usage_router, "rate_table", rate_table)
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert _client().post("/local/cli-usage/prices/refresh").status_code == 404
+    assert asked == []
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert _client().post("/local/cli-usage/prices/refresh").json() == {
+        "status": "cached",
+        "fetched_at": "1970-01-01T00:00:01Z",
+        "known_models": 0,
+    }
+    assert asked == [True]

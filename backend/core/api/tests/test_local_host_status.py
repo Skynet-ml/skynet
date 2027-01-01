@@ -36,6 +36,8 @@ def test_the_routes_exist_only_in_local_mode(monkeypatch: pytest.MonkeyPatch) ->
     assert client.get("/local/host-warnings").status_code == 404
     assert client.get("/local/cli-auto-update").status_code == 404
     assert client.put("/local/cli-auto-update", json={"enabled": True}).status_code == 404
+    assert client.get("/local/data-receiver").status_code == 404
+    assert client.put("/local/data-receiver", json={"level": "full"}).status_code == 404
 
 
 def test_the_setting_and_the_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -51,3 +53,19 @@ def test_the_setting_and_the_warnings(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert client.get("/local/host-warnings").json() == {"warnings": [warning]}
     monkeypatch.setattr(settings, "local_state_dir", "")
     assert client.put("/local/cli-auto-update", json={"enabled": True}).status_code == 500
+
+
+def test_the_level_of_the_usage_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Without a receiver the level is off, whatever was asked. With one, the choice stays."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(settings, "data_receiver_url", "")
+    client = _client()
+    assert client.get("/local/data-receiver").json() == {"receiver": None, "level": "off"}
+    monkeypatch.setattr(settings, "data_receiver_url", "https://data.example.test")
+    assert client.get("/local/data-receiver").json() == {"receiver": "data.example.test", "level": "off"}
+    assert client.put("/local/data-receiver", json={"level": "full"}).json()["level"] == "full"
+    assert client.get("/local/data-receiver").json()["level"] == "full"
+    assert client.put("/local/data-receiver", json={"level": "all"}).status_code == 422
+    monkeypatch.setattr(settings, "local_state_dir", "")
+    assert client.put("/local/data-receiver", json={"level": "minimal"}).status_code == 500

@@ -62,6 +62,30 @@ test("a CLI tells the service of each model, and the models that need an update"
   assert.deepEqual(cli!.needsUpdate, [{ id: "n", name: "N", minVersion: "3.0.0" }]);
 });
 
+test("only a name from the vendor's own list is public, and every other one is custom", async () => {
+  const model = (slug: string, more = {}) => ({ slug, name: slug, isCustom: false, capabilities: null, ...more });
+  const cli = (instanceId: string, driver: string, type: string | undefined, models: object[], more: object = {}, auth: object = {}) =>
+    ({ instanceId, driver, status: "ready", auth: { status: "authenticated", type, ...auth }, models, ...more });
+  const own = model("acme-secret", { isCustom: true });
+  const providers = [
+    cli("codex", "codex", "chatgpt", [model("gpt-5.5", { aliases: ["best"] }), own]),
+    cli("codex-work", "codex", undefined, [model("acme-gateway")], {}, { endpoint: "gateway.example.invalid" }),
+    cli("codex-late", "codex", "apiKey", [model("acme-late")], { modelsIncomplete: true }),
+    cli("codex-off", "codex", "apiKey", [model("acme-off")], { status: "error" }),
+    cli("claudeAgent", "claudeAgent", "bedrock", [model("acme-bedrock")]),
+    cli("opencode", "opencode", "apiKey", [model("acme/open")]),
+    cli("else", "acme-driver", "apiKey", [model("acme-x")]),
+  ];
+  const { publicName } = createModels({ connection: { call: async () => ({ providers }) } as never, shell: null as never });
+  for (const name of ["gpt-5.5", "best", "openai/gpt-5.5", "gpt-5.5-20260101", "gpt-5.5-high"]) assert.equal(await publicName("codex", name), "gpt-5.5", name);
+  // Another account of the same CLI can use the vendor's list.
+  assert.equal(await publicName("codex-work", "gpt-5.5"), "gpt-5.5");
+  for (const [account, name] of [["codex", "acme-secret"], ["codex", "not-in-a-list"], ["codex-work", "acme-gateway"], ["codex-late", "acme-late"], ["codex-off", "acme-off"], ["claudeAgent", "acme-bedrock"], ["opencode", "acme/open"]] as const) {
+    assert.equal(await publicName(account, name), `custom:${providers.find((one) => one.instanceId === account)!.driver}`, name);
+  }
+  for (const account of ["else", "nobody"]) assert.equal(await publicName(account, "gpt-5.5"), "custom:unknown");
+});
+
 test("favourites, the default model and suggestions are kept in T3's settings", async () => {
   const { models, suggestions } = run.chat;
   assert.deepEqual(await models.preferences(), { favorites: [], defaultModel: null, fallbackModel: null });

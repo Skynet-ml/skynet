@@ -27,6 +27,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +36,10 @@ import httpx
 logger = logging.getLogger(__name__)
 
 PRICES_URL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
+# As in T3 Code: some networks block the raw host but not the API host.
+PRICES_API_URL = (
+    "https://api.github.com/repos/BerriAI/litellm/contents/model_prices_and_context_window.json?ref=main"
+)
 CACHE_FILE = "usage-model-rates.json"
 _TTL_MS = 24 * 3600 * 1000
 _RETRY_MS = 60 * 1000
@@ -477,22 +482,25 @@ def _read_cache(path: Path | None) -> tuple[int, dict[str, Any]] | None:
 
 
 def _fetch() -> dict[str, Any] | None:
-    """Download the LiteLLM price document.
+    """Download the LiteLLM price document, from its second address when the first one fails.
 
     Returns:
-        The parsed document, or ``None`` on any failure.
+        The parsed document, or ``None`` when no address gives one with prices.
     """
-    try:
-        response = httpx.get(PRICES_URL, timeout=_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        document = response.json()
-    except (httpx.HTTPError, ValueError) as error:
-        logger.info("LiteLLM price table is out of reach: %s", type(error).__name__)
-        return None
-    return document if isinstance(document, dict) else None
+    for url, accept in ((PRICES_URL, "application/json"), (PRICES_API_URL, "application/vnd.github.raw+json")):
+        try:
+            response = httpx.get(url, headers={"Accept": accept}, timeout=_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            document = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            logger.info("LiteLLM price table is out of reach: %s", type(error).__name__)
+            continue
+        if isinstance(document, dict) and build_rate_table(document):
+            return document
+    return None
 
 
-def rate_table(state_dir: str) -> RateTable:
+def rate_table(state_dir: str, *, refresh: bool = False) -> RateTable:
     """Return the price table, refreshed once it is older than 24 hours.
 
     A failed fetch is retried at most once a minute, so an offline machine never
@@ -500,6 +508,7 @@ def rate_table(state_dir: str) -> RateTable:
 
     Args:
         state_dir: The local state folder that holds the cache file; empty for no disk cache.
+        refresh: Whether the user asked for new prices, so a table older than a minute is read again.
 
     Returns:
         The table with status ``fresh``, ``cached`` or ``unavailable``.
@@ -514,11 +523,14 @@ def rate_table(state_dir: str) -> RateTable:
                 fetched_at, document = cached
                 status = "fresh" if now - fetched_at < _TTL_MS else "cached"
                 _table = RateTable(build_rate_table(document), status, fetched_at)
-        stale = _table is None or _table.fetched_at_ms is None or now - _table.fetched_at_ms >= _TTL_MS
+        max_age = _RETRY_MS if refresh else _TTL_MS
+        stale = _table is None or _table.fetched_at_ms is None or now - _table.fetched_at_ms >= max_age
         if stale and fetch_enabled and now - _failed_at_ms >= _RETRY_MS:
             document = _fetch()
             if document is None:
                 _failed_at_ms = now
+                if _table is not None:
+                    _table = replace(_table, status="cached")
             else:
                 _table = RateTable(build_rate_table(document), "fresh", now)
                 if path is not None:
@@ -532,6 +544,23 @@ def rate_table(state_dir: str) -> RateTable:
         if _table.status == "fresh" and _table.fetched_at_ms is not None and now - _table.fetched_at_ms >= _TTL_MS:
             _table = replace(_table, status="cached")
         return _table
+
+
+def pricing_status(table: RateTable) -> dict[str, Any]:
+    """Describe a price table for the usage page.
+
+    Args:
+        table: The table from :func:`rate_table`.
+
+    Returns:
+        Its ``status``, the time of the prices in ``fetched_at``, and the number of ``known_models``.
+    """
+    fetched = table.fetched_at_ms
+    return {
+        "status": table.status,
+        "fetched_at": None if fetched is None else f"{datetime.fromtimestamp(fetched // 1000, UTC):%Y-%m-%dT%H:%M:%S}Z",
+        "known_models": len(table.rates),
+    }
 
 
 def estimate_cost_usd(

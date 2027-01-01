@@ -124,7 +124,7 @@ const BRANCHES = {
 /** Show the picker; the switch route gives `answer`. */
 async function mount(
   state: unknown,
-  answer: () => Response = () => json(state),
+  answer: () => Response | Promise<Response> = () => json(state),
   engine?: typeof fetch,
 ) {
   const sent: unknown[] = [];
@@ -162,6 +162,19 @@ void test("a pick switches the branch, and a branch of another worktree stays cl
   assert.equal(button("taken")?.disabled, true);
   await click(button("fix"));
   assert.deepEqual(sent, [{ branch: "fix", create: false }]);
+  assert.match(host.textContent ?? "", /fix/);
+});
+
+void test("a switch shows its new branch also when the list opened again before it ended", async () => {
+  let release = (_: Response) => {};
+  const { host } = await mount(BRANCHES, () => new Promise((resolve) => (release = resolve)));
+  const trigger = host.querySelector("button");
+  await click(trigger);
+  await click(button("fix"));
+  await click(trigger);
+  await click(trigger);
+  release(json({ ...BRANCHES, current: "fix" }));
+  await settle();
   assert.match(host.textContent ?? "", /fix/);
 });
 

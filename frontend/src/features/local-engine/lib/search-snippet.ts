@@ -4,6 +4,9 @@
  */
 const OPEN = "<earlier_conversation> This chat started before this session. These are its newest messages, for context.";
 const CLOSE = "</earlier_conversation>";
+/** What Skynet tells the agent stands behind the user's words (`withoutContext`). */
+const NOTES = /<skynet_context id=.*$/;
+const NOTES_END = /^.*<\/skynet_context>/;
 /** Shorter pieces of a cut tag are normal text more often. */
 const MIN_PIECE = 6;
 
@@ -24,7 +27,7 @@ export function ownSnippet(snippet: string, query: string): string | null {
   const from = text.startsWith("…") ? 1 : 0;
   const to = text.endsWith("…") ? text.length - 1 : text.length;
   const inner = text.slice(from, to).trim();
-  const own = without(without(inner, OPEN), CLOSE);
+  const own = without(without(inner.replace(NOTES, "").replace(NOTES_END, "").trim(), OPEN), CLOSE);
   if (own === inner) return snippet;
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.some((word) => own.toLowerCase().includes(word))) return null;

@@ -266,12 +266,11 @@ export class FrameBuilder {
         return notice("handoff", `The chat continues with ${item.toModel ?? item.toProviderInstanceId}.`);
       case "fork":
         return notice("fork", "A new chat was split off here.");
-      case "feedback_request":
-        return notice("feedback_request", "The CLI offers to send feedback to its maker. Skynet does not send it.");
       // Chat frames are stored and shown, so the answer never passes through them: `requests` takes it.
       case "secret_request":
       case "link_request":
       case "handoff_request":
+      case "feedback_request":
       case "thread_created":
         return this.#request(item, own, sent, push);
       // Not frames. The snapshot holds user messages and checkpoints, `#pending` sends both requests,
@@ -333,7 +332,7 @@ export class FrameBuilder {
       event: "tool_end",
       data: {
         id: item.id,
-        tool: sent.tool!.tool,
+        tool: ownCall(sent.tool!.tool, sent.tool!.arguments, this.#chatId)?.tool ?? sent.tool!.tool,
         status: "ok",
         result: ENDED.has(item.status) ? "" : toolResult(item),
         background: true,
@@ -351,7 +350,9 @@ export class FrameBuilder {
       // OpenCode shows a call before the model wrote its arguments. The UI takes them from the start only.
       if (item.status === "pending" && !Object.values(start.arguments ?? {}).some((value) => value !== undefined && value !== "")) return;
       sent.started = true;
-      push({ event: "tool_start", data: { id: item.id, ...start, native: true, ...parent } });
+      const { tool, arguments: args, ...rest } = start;
+      const own = ownCall(tool, args, this.#chatId);
+      push({ event: "tool_start", data: { id: item.id, ...(own ? { ...own, reason: start.reason } : { tool, arguments: args, ...rest, native: true }), ...parent } });
     }
     const status = toolStatus(item.status);
     if (sent.ended || !status) return;
@@ -362,13 +363,14 @@ export class FrameBuilder {
       if (end) push({ event: "background_end", data: end });
       return;
     }
+    const own = ownCall(start.tool, start.arguments, this.#chatId);
     push({
       event: "tool_end",
       data: {
         id: item.id,
-        tool: start.tool,
+        tool: own?.tool ?? start.tool,
         status,
-        result: toolResult(item),
+        result: own ? jsonResult(toolResult(item)) : toolResult(item),
         ...(item.type === "file_change" ? { changes: fileChanges(item) } : {}),
         ...(item.type === "command_execution" && item.exitCode !== undefined ? { exit_code: item.exitCode } : {}),
         ...(item.type === "dynamic_tool" ? visualOf(item) : {}),
@@ -522,6 +524,30 @@ function dottedName(name: string, chatId: string): string {
   if (!name.startsWith("skynet-")) return name;
   const server = serverName(chatId);
   return name.startsWith(`${server}_`) ? `${server}.${name.slice(server.length + 1)}` : name;
+}
+
+/**
+ * A call of the chat's own Skynet server, with the plain name that Skynet's cards know. The user can name a server
+ * `skynet-x`, so the whole server name must match. An approval keeps the full name, because Skynet's gate checks it.
+ */
+function ownCall(name: string, args: ToolStart["arguments"], chatId: string): Pick<ToolStart, "tool" | "arguments"> | undefined {
+  const server = serverName(chatId);
+  const prefix = [`mcp__${server}__`, `${server}.`].find((start) => name.startsWith(start));
+  if (!prefix) return undefined;
+  const tool = name.slice(prefix.length);
+  // A CLI without its own tool search runs most of Skynet's tools through this one.
+  if (tool !== "call_tool" || typeof args.name !== "string") return { tool, arguments: args };
+  return { tool: args.name, arguments: asRecord(args.arguments) };
+}
+
+/** Skynet's server gives an object as JSON text, and the cards read the object. */
+function jsonResult(result: unknown): unknown {
+  if (typeof result !== "string" || !/^\s*[{[]/.test(result)) return result;
+  try {
+    return JSON.parse(result);
+  } catch {
+    return result;
+  }
 }
 
 /** Codex and ACP CLIs name an MCP call `server.tool`, Claude names it `mcp__server__tool`. */

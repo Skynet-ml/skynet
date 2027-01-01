@@ -149,6 +149,7 @@ const IMPORT_INFO = {
     { id: "chrome:Default", browser: "chrome", browserName: "Chrome", profileName: "Person 1" },
   ],
   records: [] as Array<{ site: string; importedAt: number }>,
+  profiles: false,
   prompt: false,
   lastSource: null,
   touchId: false,
@@ -712,6 +713,34 @@ void it("a tab key in a dialog of the pane leaves the pages alone", async () => 
   assert.deepEqual(fake.commands, []);
 });
 
+void it("the import's browser and profile stay as they are while its sites load", async () => {
+  const { setBrowserPrefs, DEFAULT_BROWSER_PREFS } = await import("@/shared/lib/browser-prefs");
+  setBrowserPrefs({ profiles: [{ id: "work", name: "Work" }] });
+  let answer = (_: unknown) => {};
+  installBridge(STATE, { profiles: true }, {
+    importSites: () => new Promise((resolve) => (answer = resolve)),
+  });
+  try {
+    const { host } = await render();
+    await settle();
+    await openMore(host);
+    await act(async () =>
+      byText(document, '[role="menuitem"]', msg("agent.browser.menu_import")).click(),
+    );
+    const locked = () =>
+      [msg("agent.browser.import_from"), msg("agent.browser.import_into")].map((label) =>
+        document.querySelector(`[role="combobox"][aria-label="${label}"]`)?.hasAttribute("disabled"),
+      );
+    assert.deepEqual(locked(), [false, false]);
+    await act(async () => byText(document, "button", msg("agent.browser.import_action")).click());
+    assert.deepEqual(locked(), [true, true]);
+    await act(async () => answer({ error: "policy" }));
+    assert.deepEqual(locked(), [false, false]);
+  } finally {
+    await act(async () => void setBrowserPrefs(DEFAULT_BROWSER_PREFS));
+  }
+});
+
 void it("each other page opens in its own app tab", async () => {
   const fake = installBridge();
   const { log } = await render();
@@ -782,6 +811,35 @@ void it("a tab whose page opened behind and closed there closes when it shows, w
   assert.equal(pane.chips().length, 1);
   assert.equal(pane.front(), 0);
   assert.ok(!fake.commands.some((c) => (c as { type: string }).type === "new"));
+});
+
+void it("the last chat's late browser answer opens no tab in a chat that has a tab of its own", async () => {
+  const now = { ...STATE, tabs: [page("u4", "Mine", { active: true })] };
+  let answer = () => {};
+  let slow = false;
+  installBridge(now, {}, {
+    state: () =>
+      slow ? new Promise((resolve) => (answer = () => resolve(now))) : Promise.resolve(now),
+  });
+  const pane = await renderPane();
+  const ask = (kind: string) =>
+    act(async () => {
+      dom.window.dispatchEvent(
+        new dom.window.CustomEvent("skynet:pane-tab-open", { detail: { kind, ref: null, preview: false } }),
+      );
+    });
+  await pane.chat("B", { tabs: [], active: null });
+  await settle();
+  slow = true;
+  await ask("browser");
+  slow = false;
+  await pane.chat("C", { tabs: [], active: null });
+  await ask("details");
+  await settle();
+  const before = pane.chips().length;
+  await act(async () => answer());
+  await settle();
+  assert.equal(pane.chips().length, before);
 });
 
 void it("an app tab with no page asks the desktop for a new one", async () => {

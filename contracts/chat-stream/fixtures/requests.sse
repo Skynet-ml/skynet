@@ -19,14 +19,18 @@ event: agent_request
 data: {"id": "r3", "chat_id": "c-requests", "kind": "chat", "status": "created", "answerable": false, "target_chat_id": "c-new"}
 
 id: 6
+event: agent_request
+data: {"id": "r4", "chat_id": "c-requests", "kind": "feedback", "status": "pending", "answerable": true, "report": {"kind": "bug", "subject": "create_threads", "expected": "One chat.", "actual": "Two chats.", "workaround": "None.", "outline": {"truncated": false, "steps": [{"turn": 1, "type": "user", "length": 17}, {"turn": 1, "type": "tool", "tool": "create_threads", "outcome": "ok", "duration_ms": 40}]}, "conversation": {"truncated": false, "steps": [{"turn": 1, "type": "user", "length": 17, "text": "Read the forecast"}, {"turn": 1, "type": "tool", "tool": "create_threads", "outcome": "ok", "duration_ms": 40}]}}}
+
+id: 7
 event: provider_notice
 data: {"level": "info", "kind": "notice", "message": "Sign in to docs for the agent to use it.", "mcp_sign_in": {"chat_id": "c-requests", "provider_thread_id": "pt-1", "server": "docs", "requested": true}}
 
-id: 7
+id: 8
 event: message_patch
 data: {"chunk": "Done."}
 
-id: 8
+id: 9
 event: done
 data: {"assistant_message": "Done.", "model": "acme/large", "served_model": null, "stats": {"input_tokens": 1200, "cached_input_tokens": 0, "output_tokens": 80, "reasoning_tokens": null, "own_key_usd": null, "cost_partial": false, "reply_output_tokens": 80, "cents": 0.4, "duration_ms": 4200, "ttft_ms": 600, "final_answer_at": 1798365600000, "account": {"kind": "managed"}}, "updated_from": "2026-12-27T10:00:00+00:00", "updated_at": "2026-12-27T10:00:05+00:00"}
 

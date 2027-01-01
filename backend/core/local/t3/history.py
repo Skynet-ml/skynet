@@ -35,6 +35,8 @@ HISTORY_FILE = "engine-history.json"
 _CONTEXT_MESSAGES = 12
 _CONTEXT_CHARS = 1_500
 _MAX_TITLE = 200
+# The longest id that the chat table holds. A chat that T3 imported has a longer one.
+MAX_CHAT_ID = 36
 # The engine answers ``unsupported`` until it checked an agent after its start.
 _RETRY_SECONDS = (1, 2, 4)
 
@@ -297,7 +299,7 @@ def link_chats(session: Session, username: str, chats: Iterable[Mapping[str, Any
         The number of new rows.
     """
     # A chat that T3 imported has its own kind of id, which the table cannot hold. A side chat is a part of its chat.
-    missing = {chat["id"]: chat for chat in chats if len(chat["id"]) <= 36 and not chat.get("sideChat")}
+    missing = {chat["id"]: chat for chat in chats if len(chat["id"]) <= MAX_CHAT_ID and not chat.get("sideChat")}
     if not missing:
         return 0
     known = session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.id.in_(missing)))

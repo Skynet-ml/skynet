@@ -249,7 +249,7 @@ function contextUsage(data: Record<string, unknown>): ContextReport {
   return report;
 }
 
-const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "chat"] satisfies Array<AgentRequest["kind"]>;
+const REQUEST_KINDS: readonly unknown[] = ["secret", "link", "handoff", "feedback", "chat"] satisfies Array<AgentRequest["kind"]>;
 
 /** An `agent_request`, or null for a kind that this version cannot show. */
 function agentRequest(value: unknown): AgentRequest | null {
@@ -403,6 +403,7 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         status: String(data.status ?? "ok"),
         result: data.result,
+        ...(data.own === true ? { own: true } : {}),
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
         ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),

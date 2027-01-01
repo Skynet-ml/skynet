@@ -347,7 +347,8 @@ export interface TurnsApi {
   /** Puts a waiting message before another one, or at the end. */
   reorderQueued(chatId: string, turnId: string, beforeTurnId?: string | null): Promise<void>;
   setModel(chatId: string, model: ModelChoice): Promise<void>;
-  setPermissionMode(chatId: string, mode: PermissionMode): Promise<void>;
+  /** Side chats get the mode too, but not with `onlyThisChat`. */
+  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean): Promise<void>;
   setInteractionMode(chatId: string, mode: InteractionMode): Promise<void>;
   /** Null when no Stop waits. */
   stopState(chatId: string): Promise<StopState | null>;
@@ -548,6 +549,8 @@ export interface ChatSettings {
   readonly responseStreaming: "turn" | "paragraph";
   /** Whether a chat that an update, a crash or a restart stopped goes on by itself. */
   readonly continueAfterRestart: boolean;
+  /** Whether an agent can report a problem with its tools: never, when the user asks, or by itself. */
+  readonly agentReports: "off" | "on-request" | "auto";
 }
 
 export interface ChatSettingsApi {
@@ -684,6 +687,7 @@ export interface ProjectRules extends TextRules, Pick<ChatListSettings, "doneAft
   /** The mode of a new chat. */
   readonly permissionMode: PermissionMode;
   readonly responseStreaming: ChatSettings["responseStreaming"];
+  readonly continueAfterRestart: ChatSettings["continueAfterRestart"];
   readonly startFromRemote: WorktreeSettings["startFromRemote"];
   readonly submodules: WorktreeSettings["submodules"];
   readonly worktreeCleanup: WorktreeCleanupRules;
@@ -1003,6 +1007,8 @@ export interface ModelsApi {
   list(account: string): Promise<readonly ModelInfo[]>;
   /** Every CLI account that T3 knows, with its models. */
   listClis(): Promise<readonly CliInfo[]>;
+  /** The name of a model that may leave the computer: the one in the vendor's own list, else `custom:<driver>`. A name that the user or a gateway chose is private. */
+  publicName(account: string, model: string): Promise<string>;
   /** What the user keeps for every chat: the favourites, and the model of a new chat (`null`: none). */
   preferences(): Promise<{
     readonly favorites: ReadonlyArray<{ readonly account: string; readonly model: string }>;
@@ -1298,6 +1304,67 @@ export interface UsageApi {
   setPrice(input: { readonly model: string; readonly price: ModelPrice | null }): Promise<UsagePrices>;
   /** Counts and prices the use of `model` as `countAs`. `null` removes the name. */
   setName(input: { readonly model: string; readonly countAs: string | null }): Promise<UsagePrices>;
+}
+
+/** `http`: an address that answers with limits. `cliproxy`: a CLIProxyAPI hub, which knows the limits of its accounts. */
+export type UsageSourceKind = "http" | "cliproxy";
+
+export interface UsageSourceAccount {
+  readonly id: string;
+  readonly name: string;
+  /** The CLI of the account, or `null` when the source does not say it. */
+  readonly driver: string | null;
+  readonly plan: string | null;
+  readonly limits: ReadonlyArray<Omit<UsageLimit, "account">>;
+  readonly unavailable: string | null;
+  readonly resetCredits: number;
+  /** Give it to `redeemReset`. `null`: this account cannot be reset from here. */
+  readonly nextCreditId: string | null;
+  readonly creditExpiresAt: string | null;
+}
+
+export interface UsageSource {
+  readonly id: string;
+  /** The user's name for it, or its host. */
+  readonly name: string;
+  readonly label: string | null;
+  readonly kind: UsageSourceKind;
+  readonly url: string;
+  /** The key itself never leaves T3. */
+  readonly hasKey: boolean;
+  readonly enabled: boolean;
+  readonly checkedAt: string | null;
+  /** T3's English reason why the last read failed. */
+  readonly error: string | null;
+  /** Providers of the hub whose limits T3 cannot read. */
+  readonly unread: readonly string[];
+  readonly accounts: readonly UsageSourceAccount[];
+}
+
+export interface UsageSourceInput {
+  /** Without it, the source is new. */
+  readonly id?: string;
+  readonly name?: string;
+  readonly kind: UsageSourceKind;
+  readonly url: string;
+  /** Empty or left out keeps the saved key while the address stays the same. */
+  readonly key?: string;
+}
+
+export interface UsageSourcesApi {
+  /** The saved sources with their last reading. */
+  list(): Promise<readonly UsageSource[]>;
+  /** Reads every enabled source now, which is also the test of a source. */
+  refresh(): Promise<readonly UsageSource[]>;
+  save(input: UsageSourceInput): Promise<readonly UsageSource[]>;
+  setEnabled(source: string, enabled: boolean): Promise<readonly UsageSource[]>;
+  remove(source: string): Promise<readonly UsageSource[]>;
+  /** Spends one reset of an account of a hub and cannot be undone. Call it only from the user's own click. */
+  redeemReset(
+    source: string,
+    account: string,
+    creditId: string,
+  ): Promise<{ readonly outcome: "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed"; readonly warning: string | null }>;
 }
 
 /** US dollars for a million tokens. A cache price without a value is the input price. */
@@ -2532,6 +2599,8 @@ export interface WrappedReport {
     readonly restUsd: number;
     /** Spend in the last 30 days of the year summary. Missing when it is less than a dollar. */
     readonly recentUsd?: number;
+    /** The place of `recentUsd` among other people. Only in the top 10%. */
+    readonly topPercent?: number;
     readonly peakDay?: { readonly day: string; readonly usd: number };
   };
   readonly handoffs?: ReadonlyArray<{ readonly from: string; readonly to: string; readonly tasks: number }>;
@@ -2545,6 +2614,17 @@ export interface WrappedReport {
   };
   readonly longestChat?: { readonly prompts: number; readonly days: ReadonlyArray<{ readonly day: string; readonly prompts: number }> };
   readonly workday?: { readonly day: string; readonly agentHours: number; readonly chats: readonly number[] };
+  /** The days of the comparisons with other people, both included. Only with a comparison. */
+  readonly compared?: { readonly from: string; readonly to: string };
+  /** The places in the top 10%, rarest first. `typical` is the median of the others. Shares are 0 to 1. */
+  readonly rankings?: ReadonlyArray<{
+    readonly stat: "agents" | "handoffs" | "minutes" | "busiest_day" | "night" | "early" | "weekend" | "phone";
+    readonly value: number;
+    readonly typical: number;
+    readonly topPercent: number;
+  }>;
+  /** The share of people who started later, from 0 to 100. */
+  readonly startedBeforePercent?: number;
   readonly title:
     | "controller"
     | "manager"
@@ -3541,6 +3621,16 @@ export interface RequestsApi {
   declineLink(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
   /** The yes is `handoff.start` with the id of the request. */
   declineHandoff(chatId: string, requestId: string): Promise<ChatStreamEvents["agent_request"]>;
+  /**
+   * Closes a report of the agent in T3's own store on this computer. It sends nothing: T3 sends a report only
+   * with its usage data, and that is off. So after "send" the status is `cancelled`.
+   */
+  closeReport(chatId: string, requestId: string, answer: "send" | "decline"): Promise<ChatStreamEvents["agent_request"]>;
+  /**
+   * Asks the CLI of the chat to send a report WITH THE LOGS of the chat to the maker of the CLI. Only Codex can, to OpenAI.
+   * `reason` of the error: `no_session`, `session_ended` (send a message first) or `not_supported`.
+   */
+  sendToMaker(chatId: string, reason?: string): Promise<{ readonly id: string }>;
 }
 
 /** Where a secret is in a source. Not the secret itself. */
@@ -3877,6 +3967,7 @@ export interface LocalChat {
   readonly projects: ProjectsApi;
   readonly providers: ProvidersApi;
   readonly usage: UsageApi;
+  readonly usageSources: UsageSourcesApi;
   readonly suggestions: SuggestionsApi;
   readonly terminal: TerminalApi;
   readonly mcp: McpApi;

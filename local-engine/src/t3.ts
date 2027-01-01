@@ -111,6 +111,7 @@ export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/
 export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 export { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
+export { usageSourceId, usageSourceKeyProblem, usageSourceName, usageSourceUrlProblem, usageSourceWithUrl } from "@t3tools/client-runtime/usage-sources";
 export { presentThreadShell } from "@t3tools/client-runtime/state/models";
 export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 export {
@@ -213,6 +214,8 @@ export { layer as netLayer } from "@t3tools/shared/Net";
 export type { DesktopSshEnvironmentTarget as SshTarget } from "@t3tools/contracts/ipc";
 export { layer as nodeCryptoLayer } from "@effect/platform-node/NodeCrypto";
 export { layer as nodeServicesLayer } from "@effect/platform-node/NodeServices";
+export * as ChildProcess from "effect/process/ChildProcess";
+export * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 export { layer as fetchHttpLayer } from "effect/http/FetchHttpClient";
 export * as Logger from "effect/Logger";
 export * as ManagedRuntime from "effect/ManagedRuntime";

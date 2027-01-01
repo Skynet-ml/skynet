@@ -894,8 +894,9 @@ void test("a tab that the user opened stays in front, and with the setting off n
 });
 
 void test("the messages that wait in the engine show in the chat, and each control changes the engine's queue", async () => {
+  const notes = '\n\n<skynet_context id="0123456789ab">\nNotes of the app\n</skynet_context>';
   let queued = [
-    { turnId: "run-1", text: "first waiting", held: false },
+    { turnId: "run-1", text: `first waiting${notes}`, held: false },
     { turnId: "run-2", text: "second waiting", held: false },
   ];
   const asked: unknown[][] = [];
@@ -917,6 +918,7 @@ void test("the messages that wait in the engine show in the chat, and each contr
   await wait(50);
   const shown = () => chat.container.querySelector('[role="group"][aria-label="Pending messages"]')?.textContent ?? "";
   assert.match(shown(), /first waiting.*second waiting/);
+  assert.doesNotMatch(shown(), /Notes of the app/);
 
   await press("Steer");
   assert.deepEqual(asked.splice(0), [["promoteQueued", "a", "run-2"]]);
@@ -931,7 +933,7 @@ void test("the messages that wait in the engine show in the chat, and each contr
     box.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await press("Save");
-  assert.deepEqual(asked.splice(0), [["editQueued", "a", "run-1", "new words"]]);
+  assert.deepEqual(asked.splice(0), [["editQueued", "a", "run-1", `new words${notes}`]]);
   assert.match(shown(), /new words/);
   assert.equal(chat.container.querySelector('textarea[aria-label="Edit message"]'), null);
 

@@ -18,7 +18,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { chatHref } from "@/shared/ui/agent/file-mentions";
 import type { AgentRequest } from "@/shared/ui/agent/types";
-import { ArrowSquareOut, ChatsCircle, CheckCircle, Desktop, Key, WarningCircle } from "@/shared/ui/icons";
+import { ArrowSquareOut, ChatsCircle, CheckCircle, Desktop, Key, Megaphone, WarningCircle } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -26,6 +26,7 @@ import { Bone, TextBone } from "@/shared/ui/skeleton";
 
 import { visibleText } from "../lib/exact-value";
 import { pageHost, SecretFields, type SecretField } from "./ChatSecretCard";
+import { ReportRequestCard, sentReports } from "./ReportRequestCard";
 import { SecretCardFrame } from "./SecretRequestCard";
 
 // The engine says nothing about a chat after its turn, so the state after an answer stays here.
@@ -75,6 +76,8 @@ export function AgentRequestCards({ requests }: { requests: readonly AgentReques
         return <LinkCard key={request.id} request={request} />;
       case "handoff":
         return <HandoffRequestCard key={request.id} request={request} />;
+      case "feedback":
+        return <ReportCard key={request.id} request={request} />;
       case "chat":
         return <StartedChat key={request.id} chatId={request.target_chat_id ?? ""} />;
     }
@@ -424,6 +427,20 @@ function LinkForm({
       </p>
     </SecretCardFrame>
   );
+}
+
+/** A report of a problem that the user asked the agent to write. */
+function ReportCard({ request }: { request: AgentRequest }) {
+  const state = useAnswer(request);
+  const { shown } = state;
+  const reference = sentReports.get(request.id);
+  if (reference)
+    return <Line icon={CheckCircle}>{formatMsg("agent.report_card.sent", { reference })}</Line>;
+  if (shown.status === "declined") return <Line icon={Megaphone}>{msg("agent.report_card.declined")}</Line>;
+  if (shown.status !== "pending") return <Line icon={Megaphone}>{msg("agent.report_card.closed")}</Line>;
+  if (!shown.answerable || !request.report || !isLocalMode())
+    return <Line icon={Megaphone}>{msg("agent.report_card.elsewhere")}</Line>;
+  return <ReportRequestCard request={request} report={request.report} {...state} />;
 }
 
 /** A chat that the agent started, with the way to it. */

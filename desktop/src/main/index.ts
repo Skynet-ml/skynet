@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { handleBadgeIpc } from "./badge";
@@ -41,6 +41,7 @@ import {
   usePostgresNames,
   type CopyChoice,
 } from "./postgres";
+import { readManagedPolicy, thisMachine, updatesOff } from "./managed-policy";
 import { setupMicrophone } from "./microphone";
 import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
 import { executableName, installedNames, isWindows } from "./platform";
@@ -1440,7 +1441,9 @@ if (startsInBackground && !backgroundService.on()) {
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
     const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
-    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
+    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`), undefined, () =>
+      updatesOff(readManagedPolicy(thisMachine(path.join(app.getPath("userData"), "managed-policy.jwt"), (url, init) => net.fetch(url, init)))),
+    );
   });
   // A window that stays in the menu bar comes back with the Dock icon, a link or a second launch.
   app.on("activate", () => behaviour.reopen());

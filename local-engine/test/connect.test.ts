@@ -1,6 +1,6 @@
 /** T3 Connect against a fake relay and a fake sign-in server on this computer. The public address stays off, so no tunnel program starts. */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { connectConfig, createConnect } from "../src/connect.ts";
@@ -127,6 +127,55 @@ test("a person signs in, links this computer, changes the choices, and unlinks",
   } finally {
     await chat.close();
     await sidecar.stop();
+    await fake.close();
+  }
+});
+
+test("a start without the service removes the stored link, so T3 has nowhere to send to", { timeout: 180_000 }, async () => {
+  const baseDir = makeBaseDir();
+  const fake = await startFakeConnect(baseDir);
+  const options = sidecarOptions(baseDir);
+  const secrets = join(baseDir, "userdata", "secrets");
+  const stored = () => readdirSync(secrets).filter((name) => name.startsWith("cloud-") && !/^cloud-(link-ed25519|mint-nonce|mint-jti|health-)/.test(name));
+  const run = async (env: Record<string, string>, work: (chat: Awaited<ReturnType<typeof openLocalChat>>) => Promise<void>) => {
+    const sidecar = await startSidecar({ ...options, env: { ...options.env, ...env } });
+    const config = connectConfig(env);
+    const chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(baseDir, "state.json"), ...(config ? { connect: config } : {}) });
+    try {
+      await work(chat);
+    } finally {
+      await chat.close();
+      await sidecar.stop();
+    }
+  };
+  const linkNow = async (chat: Awaited<ReturnType<typeof openLocalChat>>) => {
+    const states: ConnectState[] = [];
+    const stop = chat.connect.watch((state) => states.push(state), (error) => assert.fail(error));
+    const { link } = await until(() => states.at(-1), "state");
+    stop();
+    return link;
+  };
+  try {
+    await run(fake.env, async (chat) => {
+      fake.allow();
+      await chat.connect.signIn();
+      await until(() => existsSync(join(baseDir, "skynet-connect.json")), "signed in");
+      await chat.connect.setAccess({ tunnel: false, publish: true });
+    });
+    await run(fake.env, async (chat) => assert.ok(await linkNow(chat), "a start with the service keeps the link"));
+    assert.ok(stored().length > 3);
+    const keys = readdirSync(secrets).filter((name) => name.startsWith("cloud-link-ed25519"));
+    // What T3 itself stores for a public address. With these two it starts the tunnel program at each start.
+    for (const name of ["cloud-endpoint-runtime-config", "cloud-endpoint-confirmed-origin"]) writeFileSync(join(secrets, `${name}.bin`), "made-up");
+
+    const sent = fake.requests.length;
+    // Two of the three values are as good as none.
+    const { T3CODE_RELAY_URL: _relay, ...part } = fake.env as Record<string, string>;
+    await run(part, async (chat) => assert.equal(await linkNow(chat), null));
+    assert.deepEqual(stored(), []);
+    assert.deepEqual(readdirSync(secrets).filter((name) => name.startsWith("cloud-link-ed25519")), keys, "the key of this computer stays");
+    assert.equal(fake.requests.length, sent);
+  } finally {
     await fake.close();
   }
 });

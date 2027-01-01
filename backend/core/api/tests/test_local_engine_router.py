@@ -31,7 +31,7 @@ from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...local.t3 import engine as engine_mod
 from ...local.t3 import own_modes
-from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError, T3RefusedError
+from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError, T3InvalidError
 from ...local.t3.engine import T3Engine
 from ...local.t3.tests.conftest import engine_data, noted
 from ..app import SSEFriendlyGZipMiddleware
@@ -416,6 +416,7 @@ async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClien
         "permissionMode": "auto",
         "accounts": {"codex": False},
         "responseStreaming": "paragraph",
+        "continueAfterRestart": True,
         "startFromRemote": True,
         "worktreeCleanup": {"worktreeOnMerge": True},
     }
@@ -455,6 +456,10 @@ async def test_the_rules_of_a_project_need_a_picked_folder(api: httpx.AsyncClien
         ("requests/useLinked", ["c1", "r1", "env-2"]),
         ("requests/declineLink", ["c1", "r1"]),
         ("requests/declineHandoff", ["c1", "r1"]),
+        ("requests/closeReport", ["c1", "r1", "send"]),
+        ("requests/closeReport", ["c1", "r1", "decline"]),
+        ("requests/sendToMaker", ["c1"]),
+        ("requests/sendToMaker", ["c1", "It is slow."]),
         ("handoff/retry", ["c1"]),
         ("handoff/cancel", ["c1"]),
         ("browser/stopServer", [4321, 3000]),
@@ -640,6 +645,12 @@ async def test_wrong_pull_request_arguments_stop_in_the_backend(
         ("handoff/start", ["c1", "env-2", "p1", ""]),
         ("requests/read", ["c1"]),
         ("requests/declineSecret", ["c1", "r" * 1_001]),
+        ("requests/closeReport", ["c1", "r1"]),
+        ("requests/closeReport", ["c1", "r1", "upload"]),
+        ("requests/closeReport", ["c1", "r1", "send", True]),
+        ("requests/sendToMaker", []),
+        ("requests/sendToMaker", ["c1", 5]),
+        ("requests/sendToMaker", ["c1", "x" * 8_001]),
         ("requests/useLinked", ["c1", "r1", None]),
         ("handoff/cancel", [{"id": "c1"}]),
         ("browser/stopServer", [1, 3000]),
@@ -1606,11 +1617,15 @@ async def test_a_turn_and_a_fork_go_through_the_tools_of_skynet(
         "chatId": "c1", "messageId": "m1", "text": "Hi", "title": "Hi", "permissionMode": "auto",
         "model": {"account": "codex", "model": "default"}, "folder": str(tmp_path / "project"),
         "attachments": [{"name": "a.txt", "mimeType": "text/plain", "data": "aGk="}], "unattended": True,
+        "wizardState": {"wizard_screen": "artifact"}, "locale": "he", "timezone": "Asia/Jerusalem",
+        "repository": {"repo_provider": "github", "repository": "acme/app"},
     }  # fmt: skip
     assert (await api.post("/turns", json=turn)).json() == {"chatId": "c1"}
     ((user, got),) = sent
     assert (user, got.permission_mode, got.unattended) == (_USER, "auto", False)
     assert got.attachments == turn["attachments"]
+    assert (got.wizard_state, got.locale, got.timezone) == (turn["wizardState"], "he", "Asia/Jerusalem")
+    assert got.repository == {**turn["repository"], "repo_branch": None}
     window = {"app": "Notes", "title": "Plan", "capturedAt": "2026-12-01T10:00:00.000Z", "text": {"text": "Milk", "truncated": False}}  # fmt: skip
     button = {"role": "button", "name": "Save", "bounds": {"x": 0, "y": 2, "width": 3, "height": 4}, "children": []}
     root = {"role": "window", "children": [button]}
@@ -2257,15 +2272,12 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
 ) -> None:
     """The mode of an unwatched turn reaches neither a copy of its chat nor the messages that wait."""
     calls: list[tuple[Any, ...]] = []
-    chats = [{"id": "c1", "permissionMode": "full-access"}]
-    refuses = {"c1"}
+    chats = [{"id": "c1", "permissionMode": "full-access", "status": "running"}]
 
     async def call(_client: Any, group: str, method: str, *args: Any) -> Any:
-        """Copy the mode with the chat, and keep the mode of a chat that works."""
+        """Copy the mode with the chat."""
         if method == "fork":
-            chats.append({"id": "c2", "permissionMode": "full-access"})
-        if method == "setPermissionMode" and args[0] in refuses:
-            raise T3RefusedError("refused", "has an active turn")
+            chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
         if method != "list":
             calls.append((method, *args))
         return [dict(chat) for chat in chats]
@@ -2275,13 +2287,38 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
     own_modes.remember("c1", "approval-required", "full-access", "m1")
     assert (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
-    assert calls[1:] == [("setPermissionMode", "c2", "approval-required")]
+    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True)]
     calls.clear()
-    assert not (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
+    for path, args in (
+        ("turns/resumeQueue", ["c1"]),
+        ("turns/promoteQueued", ["c1", "t1"]),
+        ("guestLinks/send", ["c1", "m"]),
+        ("homeWidgets/ask", ["c1", "Hello"]),
+        ("homeWidgets/refresh", ["w1", "c1", "Again"]),
+    ):
+        assert not (await api.post(f"/v1/{path}", json={"args": args})).is_success
     assert calls == []
-    refuses.clear()
+    chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
-    assert calls == [("setPermissionMode", "c1", "approval-required"), ("resumeQueue", "c1")]
+    assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+
+
+async def test_a_waiting_message_joins_a_stricter_unwatched_turn(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It gets less than the chat allows, and the mode of the turn stays."""
+    calls: list[str] = []
+
+    async def call(_client: Any, _group: str, method: str, *_args: Any) -> Any:
+        """Show a chat that works."""
+        calls.append(method)
+        return [{"id": "c1", "permissionMode": "approval-required", "status": "running"}]
+
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "full-access", "approval-required", "m1")
+    assert (await api.post("/v1/turns/promoteQueued", json={"args": ["c1", "t1"]})).is_success
+    assert calls == ["list", "promoteQueued"]
 
 
 async def test_a_deleted_chat_loses_its_token(api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:

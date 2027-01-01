@@ -50,15 +50,26 @@ from ...local.t3.sharing import check_sharing
 from ...local.t3.source_control import check_source_control
 from ...local.t3.speech import check_speech
 from ...local.t3.text_rules import check_text_rules
-from ...local.t3.tools import get_chat_tools, tool_server_for
+from ...local.t3.tools import _Backend, get_chat_tools, tool_server_for
+from ...local.t3.turn_context import users_hits
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
+from ...local.t3.usage_data import get_usage_data
 from ...local.t3.visuals import check_visual
 from ...local.t3.workflows import check_workflow
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from .agent_history import ConversationWorkspace
 from .local_runtime import require_local_mode
 
+# They send a message, or start one that waits. The number is the place of the chat in the arguments.
+_STARTS_MESSAGE = {
+    ("turns", "resumeQueue"): 0,
+    ("turns", "promoteQueued"): 0,
+    ("guestLinks", "send"): 0,
+    ("homeWidgets", "ask"): 0,
+    ("homeWidgets", "refresh"): 1,
+}
 # Not here, on purpose: threads.create, threads.fork, turns.send, mcp.register, mcp.unregister and mcp.serverName.
 # They carry a tool server, or need one.
 # Also not here, because the backend calls them itself: keepAwake.set, slashCommands.list, providers.startUpdate,
@@ -189,6 +200,7 @@ _CALLS = {
         "setUsageAccess",
     },
     "usage": {"limits", "accounts", "context", "redeemReset", "prices", "setPrice", "setName"},
+    "usageSources": {"list", "refresh", "save", "setEnabled", "remove", "redeemReset"},
     "keepAwake": {"activity", "setActivity", "seen", "lastFreeze", "load"},
     "storage": {"cleanup", "changeCleanup", "runCleanup", "lastCleanup", "database", "shrinkDatabase"},
     "suggestions": {"enabled"},
@@ -272,6 +284,8 @@ _CALLS = {
         "useLinked",
         "declineLink",
         "declineHandoff",
+        "closeReport",
+        "sendToMaker",
     },
     "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
@@ -427,7 +441,7 @@ _CALLS = {
 }
 _Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
 _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
-    ("stream", "open"): lambda client, chat_id: client.stream(chat_id),
+    ("stream", "open"): lambda client, chat_id: get_usage_data().watched(client.stream(chat_id)),
     ("threads", "watch"): lambda client: client.watch("threads"),
     ("providers", "watch"): lambda client: client.watch("providers"),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),
@@ -617,6 +631,10 @@ class EngineTurnRequest(BaseModel):
     attachments: list[EngineAttachment] = []
     delivery: Literal["queue", "steer", "restart"] | None = None
     mcp_servers: dict[str, bool] | None = None
+    wizard_state: dict[str, Any] = {}
+    locale: Annotated[str, StringConstraints(max_length=35)] | None = None
+    timezone: Annotated[str, StringConstraints(max_length=64)] | None = None
+    repository: ConversationWorkspace | None = None
 
 
 class EngineForkRequest(BaseModel):
@@ -1018,8 +1036,6 @@ def create_local_engine_router() -> APIRouter:
                 _check_repository(body.args[-1].get("repository"))
             if (group, method) == ("git", "run") and body.args and isinstance(body.args[0], dict):
                 _check_repository(body.args[0].get("repository"))
-            if (group, method) == ("turns", "resumeQueue") and body.args:
-                await own_modes.before_user(get_engine().client(), str(body.args[0]))
             if (group, method) in _STREAMS:
                 return await _streamed(get_engine().client(), group, method, body.args)
             if method not in _CALLS.get(group, ()):
@@ -1043,11 +1059,20 @@ def create_local_engine_router() -> APIRouter:
             check_speech(group, method, body.args)
             check_text_rules(group, method, body.args)
             check_upkeep(group, method, body.args)
-            result = await get_engine().client().call(group, method, *body.args)
+            client = get_engine().client()
+            chat_at = _STARTS_MESSAGE.get((group, method))
+            if chat_at is not None and len(body.args) > chat_at:
+                joins = method == "promoteQueued"
+                async with own_modes.for_user(client, str(body.args[chat_at]), joins=joins):
+                    result = await client.call(group, method, *body.args)
+            else:
+                result = await client.call(group, method, *body.args)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
                 await get_chat_tools().forget(body.args[0])
+            if (group, method) == ("threads", "search"):
+                result = await asyncio.to_thread(users_hits, _Backend.engine, user.username, result)
             return JSONResponse({"result": result})
         except T3EngineError as error:
             return _refusal(error)
@@ -1166,6 +1191,12 @@ def create_local_engine_router() -> APIRouter:
             delivery=body.delivery,
             unattended=False,
             mcp_servers=body.mcp_servers,
+            wizard_state=body.wizard_state,
+            locale=body.locale,
+            timezone=body.timezone,
+            repository=body.repository.model_dump(include={"repo_provider", "repository", "repo_branch"})
+            if body.repository is not None
+            else None,
         )
         try:
             return JSONResponse({"chatId": await start_turn(user.username, turn)})
@@ -1197,7 +1228,7 @@ def create_local_engine_router() -> APIRouter:
             own_modes.copied(body.chat_id, body.new_chat_id)
             try:
                 result = await client.call("threads", "fork", request)
-                await own_modes.give_back(client, body.new_chat_id)
+                await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})
             except T3EngineError as error:
                 # After a lost answer the copy can exist, and then it needs its token.

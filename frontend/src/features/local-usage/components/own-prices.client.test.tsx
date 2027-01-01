@@ -63,6 +63,8 @@ Object.assign(globalThis, {
 
 const calls: Array<{ call: string; args: unknown[] }> = [];
 let state = "on";
+/** The answer of the public price refresh; null is a failed request. */
+let refreshed: { status: string; fetched_at: string; known_models: number } | null = null;
 /** The answers of the engine's methods; a method without an answer fails. */
 let engine: Record<string, (...args: never[]) => unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -70,6 +72,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   if (path === "status") return json({ state });
+  if (path === "/local/cli-usage/prices/refresh") return refreshed ? json(refreshed) : json({}, 502);
   const { args } = JSON.parse(String(init!.body)) as { args: never[] };
   calls.push({ call: path, args });
   const answer = engine[path];
@@ -89,6 +92,8 @@ const { msg } = await import("@/shared/lib/messages");
 const { toast } = await import("react-toastify");
 const { LoadNotice } = await import("@/features/keep-awake");
 const { OwnPrices } = await import("./OwnPrices");
+const { PublicPrices } = await import("./PublicPrices");
+const { UsageSources } = await import("./UsageSources");
 after(() => dom.window.close());
 
 const settle = () => React.act(async () => new Promise((done) => setTimeout(done, 0)));
@@ -261,4 +266,142 @@ void test("the delete of a rule keeps the text of another one", async () => {
     assert.equal(text().includes("old-model"), false);
     assert.ok([...document.querySelectorAll("input")].some((node) => node.value === "new-model"));
   });
+});
+
+const SOURCE = {
+  id: "s1",
+  name: "limits.example.test",
+  label: null,
+  kind: "http",
+  url: "https://limits.example.test/quota",
+  hasKey: true,
+  enabled: true,
+  checkedAt: "2026-03-02T10:00:00.000Z",
+  error: null as string | null,
+  unread: [] as string[],
+  accounts: [] as unknown[],
+};
+const ACCOUNT = {
+  id: "a1",
+  name: "Team account",
+  driver: "codex",
+  plan: "Pro",
+  limits: [
+    { kind: "weekly", label: "Weekly", modelIds: null, usedPercent: 40, resetsAt: null },
+    { kind: "other", label: "Extra", modelIds: null, usedPercent: null, resetsAt: null },
+  ],
+  unavailable: null,
+  resetCredits: 2,
+  nextCreditId: "c1",
+  creditExpiresAt: null,
+};
+const sourceCalls = (method: string) =>
+  calls.filter(({ call }) => call === `usageSources/${method}`).map(({ args }) => args);
+
+void test("an address with limits is added with its key, and the key never comes back", async () => {
+  let held: Array<typeof SOURCE> = [];
+  engine = {
+    "usageSources/list": () => held,
+    "usageSources/save": () => (held = [{ ...SOURCE, accounts: [ACCOUNT] }]),
+  };
+  await mounted(<UsageSources />, async () => {
+    assert.ok(text().includes(msg("localUsage.sources.empty")));
+    await click(msg("localUsage.sources.add"));
+    await type("settings.keys.field.endpoint", "ftp://limits.example.test");
+    await click(msg("connectors.local_mcp.add_button"));
+    assert.ok(text().includes(msg("text_generators.url_invalid")));
+    assert.deepEqual(sourceCalls("save"), []);
+    await type("settings.keys.field.endpoint", SOURCE.url);
+    await type("settings.keys.field.key", "made-up-key");
+    await click(msg("connectors.local_mcp.add_button"));
+    assert.deepEqual(sourceCalls("save"), [
+      [{ name: "", kind: "http", url: SOURCE.url, key: "made-up-key" }],
+    ]);
+    assert.ok(text().includes("Team account · Pro"));
+    assert.ok(text().includes("40%"));
+    assert.ok(text().includes(msg("localUsage.sources.unknownUse")));
+
+    // A new address does not get the saved key, and the form says it.
+    await click(`${msg("project_actions.edit")}: ${SOURCE.name}`);
+    assert.ok(![...document.querySelectorAll("input")].some(({ value }) => value === "made-up-key"));
+    assert.ok(!text().includes(msg("text_generators.key_new_address")));
+    await type("settings.keys.field.endpoint", "https://other.example.test");
+    assert.ok(text().includes(msg("text_generators.key_new_address")));
+  });
+});
+
+void test("a hub needs its management key, and a refused address keeps the form", async () => {
+  engine = { "usageSources/list": () => [] };
+  await mounted(<UsageSources />, async () => {
+    await click(msg("localUsage.sources.add"));
+    await click(msg("localUsage.sources.kind.cliproxy"));
+    await type("settings.keys.field.endpoint", "http://127.0.0.1:9");
+    await click(msg("connectors.local_mcp.add_button"));
+    assert.ok(text().includes(msg("text_generators.key_missing")));
+    await type("localUsage.sources.managementKey", "made-up-key");
+    await click(msg("connectors.local_mcp.add_button"));
+    assert.equal(sourceCalls("save").length, 1);
+    assert.ok(text().includes(msg("settings.upkeep.save_failed")));
+  });
+});
+
+void test("a source is read again, reset after a question, turned off and removed", async () => {
+  let held: Array<typeof SOURCE> = [{ ...SOURCE, error: "no answer", unread: ["gemini"], accounts: [ACCOUNT] }];
+  engine = {
+    "usageSources/list": () => held,
+    "usageSources/refresh": () => (held = held.map((source) => ({ ...source, error: null }))),
+    "usageSources/redeemReset": () => ({ outcome: "reset", warning: null }),
+    "usageSources/setEnabled": (_id: string, enabled: boolean) =>
+      (held = held.map((source) => ({ ...source, enabled, accounts: [] }))),
+    "usageSources/remove": () => (held = []),
+  };
+  await mounted(<UsageSources />, async () => {
+    assert.ok(text().includes(msg("localUsage.sources.failed")));
+    assert.ok(text().includes(msg("localUsage.sources.unread", { names: "gemini" })));
+    await click(msg("submit.split.label_test"));
+    assert.ok(!text().includes(msg("localUsage.sources.failed")));
+
+    await click(`${msg("localUsage.reset.use")}: ${ACCOUNT.name}`);
+    assert.deepEqual(sourceCalls("redeemReset"), []);
+    await click(msg("localUsage.reset.use"));
+    assert.deepEqual(sourceCalls("redeemReset"), [["s1", "a1", "c1"]]);
+    assert.equal(sourceCalls("refresh").length, 2);
+
+    await click(SOURCE.name);
+    assert.deepEqual(sourceCalls("setEnabled"), [["s1", false]]);
+    assert.ok(text().includes(msg("text_generators.off")));
+    await click(`${msg("settings.keys.remove")}: ${SOURCE.name}`);
+    await click(msg("settings.keys.remove"));
+    assert.deepEqual(sourceCalls("remove"), [["s1"]]);
+    assert.ok(text().includes(msg("localUsage.sources.empty")));
+  });
+});
+
+void test("the engine off hides the sources", async () => {
+  state = "off";
+  await mounted(<UsageSources />, async () => assert.equal(text(), ""));
+  state = "on";
+});
+
+void test("the public prices show their date, and a refresh reads the costs again only with new prices", async () => {
+  let reads = 0;
+  const pricing = { status: "fresh", fetched_at: "2026-03-10T12:00:00Z", known_models: 3 };
+  await mounted(<PublicPrices pricing={pricing} onChanged={() => reads++} />, async () => {
+    assert.match(text(), /Mar 10, 2026/);
+    refreshed = { ...pricing, status: "cached" };
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 0);
+    assert.ok(text().includes(msg("localUsage.publicPrices.failed")));
+    refreshed = null;
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 0);
+    refreshed = pricing;
+    await click(msg("localUsage.publicPrices.refresh"));
+    assert.equal(reads, 1);
+    assert.ok(!text().includes(msg("localUsage.publicPrices.failed")));
+  });
+  await mounted(
+    <PublicPrices pricing={{ ...pricing, status: "unavailable", fetched_at: null }} onChanged={() => reads++} />,
+    async () => assert.ok(text().includes(msg("localUsage.publicPrices.none"))),
+  );
 });

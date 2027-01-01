@@ -211,13 +211,14 @@ async function mount(node: React.ReactNode) {
 }
 
 // The tab's body, with the pane's ref state kept here as PaneHost keeps it.
-function Pane({ initial, runs = [] }: { initial: string | null; runs?: ChatRun[] }) {
+function Pane({ initial, runs = [], shown }: { initial: string | null; runs?: ChatRun[]; shown?: boolean }) {
   const [state, setState] = React.useState(() =>
     registry.openTab(registry.EMPTY_TABS, { kind: "subagents", ref: initial, preview: false }),
   );
   const opened = state.tabs[0]!;
   const ctx = {
     chatKey: "chat-1",
+    shown,
     background: { runs, refresh() {} },
     setTabRef: (id: string, ref: string | null) => setState((s) => registry.setTabRef(s, id, ref)),
   };
@@ -710,3 +711,35 @@ void it("an empty Background list is unknown until the runs load, and a failed r
   const empty = await mount(list(true, false));
   assert.ok(empty.textContent!.includes(none));
 });
+
+/** Count the one-second clocks that run while `body` runs. */
+async function withClocks(body: (running: () => number) => Promise<void>) {
+  const { setInterval: start, clearInterval: stop } = dom.window;
+  const clocks = new Set<unknown>();
+  dom.window.setInterval = ((f: () => void, ms?: number) => {
+    const id = start(f, ms);
+    if (ms === 1_000) clocks.add(id);
+    return id;
+  }) as never;
+  dom.window.clearInterval = ((id: number) => {
+    clocks.delete(id);
+    stop(id);
+  }) as never;
+  try {
+    await body(() => clocks.size);
+  } finally {
+    Object.assign(dom.window, { setInterval: start, clearInterval: stop });
+  }
+}
+
+void it("counts no seconds while the host hides the pane", () =>
+  withClocks(async (running) => {
+    publish(savedTurn());
+    for (const initial of [null, "sa-run"]) {
+      const before = running();
+      await mount(<Pane initial={initial} shown={false} />);
+      assert.equal(running(), before, String(initial));
+      await mount(<Pane initial={initial} />);
+      assert.equal(running(), before + 1, String(initial));
+    }
+  }));

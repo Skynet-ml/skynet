@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createServer as createHttp } from "node:http";
 import { connect, createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { test, type TestContext } from "node:test";
-import { isOwnClient, PortForwards } from "../src/port-forward.ts";
+import { isOwnClient, linuxOwner, PortForwards } from "../src/port-forward.ts";
 import { createWebSocketStream, WebSocketServer } from "../src/t3.ts";
 
 const portOf = (server: { address(): unknown }) => (server.address() as AddressInfo).port;
@@ -155,7 +155,18 @@ test("this user's own connection is known", { timeout: 30_000 }, async (context)
   context.after(() => (client.destroy(), socket.destroy(), server.close()));
   assert.equal(await isOwnClient(socket), true);
   const { remoteAddress, localAddress, localPort } = socket as Required<Pick<Socket, "remoteAddress" | "localAddress" | "localPort">>;
-  if (process.platform === "darwin") assert.equal(await isOwnClient({ remoteAddress, remotePort: 1, localAddress, localPort }), false);
+  if (process.platform !== "win32") assert.equal(await isOwnClient({ remoteAddress, remotePort: 1, localAddress, localPort }), false);
+});
+
+test("the tables of Linux name the user of a connection", () => {
+  const head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+  const row = (near: string, far: string, uid: number) => `   1: ${near} ${far} 01 00000000:00000000 00:00000000 00000000  ${uid}        0 4242 1 0 20 4 30 10 -1\n`;
+  const socket = { remoteAddress: "127.0.0.1", remotePort: 50_000, localAddress: "127.0.0.1", localPort: 3_000 };
+  // The end of the server stands in the table too, with the user of this engine.
+  const server = row("0100007F:0BB8", "0100007F:C350", 1000);
+  assert.equal(linuxOwner(head + server + row("0100007F:C350", "0100007F:0BB8", 1001), socket), 1001);
+  assert.equal(linuxOwner(head + row("0000000000000000FFFF00000100007F:C350", "0000000000000000FFFF00000100007F:0BB8", 1002), socket), 1002);
+  assert.equal(linuxOwner(head + server, socket), undefined);
 });
 
 test("a computer with the setting off, or that does not answer, says why and opens nothing", { timeout: 30_000 }, async (context) => {

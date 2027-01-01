@@ -5,7 +5,7 @@ import * as React from "react";
 import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { LinkedComputer, PhoneAccessState } from "@/features/local-engine/types";
-import { useManagedPolicy } from "@/features/managed-policy";
+import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -53,7 +53,8 @@ function guestDetail({ connected, lastSeenAt }: Device): string {
     : msg("phone_access.not_connected");
 }
 
-function Links() {
+/** With `refused` the organization allows no links: only the name of this computer and the way to end a link stay. */
+function Links({ refused }: { refused: boolean }) {
   const { linked, looks, access, failed, retry, refresh, disconnect, remove } = useComputerLinks();
   const ssh = useSshComputers(refresh);
   const [ask, setAsk] = React.useState<Ask | null>(null);
@@ -91,7 +92,8 @@ function Links() {
     );
   const overSsh = new Set(ssh.state?.computers.map(({ environmentId }) => environmentId));
   const byCode = linked.filter(({ environmentId }) => !overSsh.has(environmentId));
-  const canUse = (computer: LinkedComputer) => computer.access === "full-access" && computer.status === "online";
+  const canUse = (computer: LinkedComputer) =>
+    !refused && computer.access === "full-access" && computer.status === "online";
   // Its open ports stay while it is away, so the person can still close them.
   const portsButton = (computer: LinkedComputer) =>
     computer.access === "full-access" &&
@@ -119,13 +121,15 @@ function Links() {
   return (
     <>
       <ThisComputerRows />
-      <SettingsRow
-        icon={Desktop}
-        label={msg("computer_links.linked")}
-        description={msg("computer_links.linked.hint")}
-      >
-        <ConnectDialog onConnected={refresh} />
-      </SettingsRow>
+      {(!refused || byCode.length > 0) && (
+        <SettingsRow
+          icon={Desktop}
+          label={msg("computer_links.linked")}
+          description={msg("computer_links.linked.hint")}
+        >
+          {!refused && <ConnectDialog onConnected={refresh} />}
+        </SettingsRow>
+      )}
       {byCode.length > 0 && (
         <RowList className="ps-7">
           {byCode.map((computer) => (
@@ -144,6 +148,7 @@ function Links() {
       )}
       <SshComputers
         ssh={ssh}
+        refused={refused}
         looks={looks}
         onRemove={({ environmentId, name }) => open({ kind: "ssh", id: environmentId, name })}
         actions={({ environmentId }) => {
@@ -158,7 +163,7 @@ function Links() {
           );
         }}
       />
-      {linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
+      {!refused && linked.some(({ access: most, status }) => most !== "full-access" && status !== "expired") && (
         <p className="ps-7 pb-2 text-xs text-pretty text-muted-foreground">{msg("computer_links.chats.needs_full")}</p>
       )}
       {linked.some(canUse) && (
@@ -217,19 +222,21 @@ function Links() {
           onOpenChange={(next) => !next && setChatsOf(null)}
         />
       )}
-      <SettingsRow
-        icon={Desktop}
-        label={msg("computer_links.guests")}
-        description={msg(
-          access.blocked
-            ? "phone_access.blocked"
-            : reachable
-              ? "computer_links.guests.hint"
-              : "computer_links.guests.closed",
-        )}
-      >
-        {reachable && <InviteDialog addresses={access.addresses} />}
-      </SettingsRow>
+      {(!refused || access.computers.length > 0) && (
+        <SettingsRow
+          icon={Desktop}
+          label={msg("computer_links.guests")}
+          description={msg(
+            access.blocked
+              ? "phone_access.blocked"
+              : reachable
+                ? "computer_links.guests.hint"
+                : "computer_links.guests.closed",
+          )}
+        >
+          {reachable && !refused && <InviteDialog addresses={access.addresses} />}
+        </SettingsRow>
+      )}
       {access.computers.length > 0 && (
         <RowList className="ps-7">
           {access.computers.map((device) => (
@@ -264,17 +271,24 @@ function Links() {
 
 function Section() {
   const covered = useBroadcastOn();
-  if (useManagedPolicy("limits.linkedEnvironments")) return null;
+  const policy = useManagedPolicy("limits.linkedEnvironments");
   return (
     <section aria-labelledby="settings-computer-links" className="border-t border-border/40 pt-4">
       <SettingsHeading icon={Desktop} id="settings-computer-links">
         {msg("computer_links.title")}
       </SettingsHeading>
       <p className="mt-0.5 ps-7 text-xs text-pretty text-muted-foreground">{msg("computer_links.description")}</p>
+      {policy && (
+        <ManagedNote
+          policy={policy}
+          text={msg("managed_policy.linked_computers", { organization: policy.organization })}
+          className="mt-3"
+        />
+      )}
       {covered ? (
         <p className="mt-3 ps-7 text-xs text-muted-foreground">{msg("broadcast_mode.hidden")}</p>
       ) : (
-        <Links />
+        <Links refused={Boolean(policy)} />
       )}
     </section>
   );

@@ -94,6 +94,22 @@ def engine_account(provider_id: str, account_id: str = FIRST) -> str:
     return base[:_MAX_ACCOUNT] if account_id == FIRST else f"{base[: _MAX_ACCOUNT - 33]}-{account_id}"
 
 
+def provider_of(engine_id: str) -> str | None:
+    """Return the CLI of an engine account, without the part that names the account.
+
+    Args:
+        engine_id: The engine's account id.
+
+    Returns:
+        Skynet's provider id, ``acp`` for an agent of the registry, or ``None`` for an account that Skynet did not make.
+    """
+    if engine_id.startswith(_ACP_ACCOUNT):
+        return "acp"
+    base, _, added = engine_id.rpartition("-")
+    driver = base if _ADDED_ID.fullmatch(added) else engine_id
+    return next((provider_id for provider_id, name in _DRIVERS.items() if name == driver), None)
+
+
 def _is_ours(engine_id: str) -> bool:
     """Tell whether Skynet made an engine account, so a sync may remove it.
 

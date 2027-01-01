@@ -1,4 +1,4 @@
-import type { WrappedReport } from "../types";
+import type { Ranking, WrappedReport } from "../types";
 
 export type SlideId =
   | "start"
@@ -11,6 +11,7 @@ export type SlideId =
   | "handoffs"
   | "hours"
   | "pace"
+  | "ranking"
   | "agents"
   | "away"
   | "longest"
@@ -68,6 +69,10 @@ export function familyStory(families: Families): { leaders: Family[]; switches: 
   };
 }
 
+/** The best place that no other slide shows. The title slide has the first one. */
+export const bestRanking = (report: WrappedReport): Ranking | undefined =>
+  report.rankings?.slice(1).find(({ stat }) => stat !== "agents");
+
 /** The slides that this year has enough history for, in order. */
 export function slidesOf(report: WrappedReport): SlideId[] {
   const shown: Array<[SlideId, boolean]> = [
@@ -81,8 +86,14 @@ export function slidesOf(report: WrappedReport): SlideId[] {
     ["handoffs", Boolean(report.handoffs?.length)],
     ["hours", Boolean(report.hours)],
     ["pace", monthlyPace(report.daily).length > 1],
-    // The two slides below already tell how many agents worked together.
-    ["agents", report.peakAgents >= 2 && !report.away && !report.workday],
+    ["ranking", bestRanking(report) !== undefined],
+    // The two slides below already tell how many agents worked together, but not a place.
+    [
+      "agents",
+      report.peakAgents >= 2 &&
+        ((!report.away && !report.workday) ||
+          Boolean(report.rankings?.slice(1).some(({ stat }) => stat === "agents"))),
+    ],
     ["away", Boolean(report.away)],
     ["longest", Boolean(report.longestChat)],
     ["workday", Boolean(report.workday)],

@@ -80,6 +80,25 @@ stub("@/features/agent-panel", {
   useGeneralistPanelStateOptional: () => ({ activeChatId: "chat-1" }),
 });
 
+let account = "claude";
+let makerError: string | null = null;
+const asked: unknown[][] = [];
+class EngineError extends Error {
+  reason = makerError;
+}
+stub("@/features/local-engine/chats", { knownEngineChat: () => ({ model: { account } }) });
+stub("@/features/local-runtime", {
+  providerOfEngineAccount: (id: string) => (id.startsWith("codex") ? "codex-cli" : id),
+});
+stub("@/features/local-engine", {
+  EngineError,
+  engineCall: async (...args: unknown[]) => {
+    asked.push(args);
+    if (makerError) throw new EngineError();
+    return { id: "openai-7" };
+  },
+});
+
 let answer: () => Response | Promise<Response> = () => Response.json({}, { status: 404 });
 interface Post {
   url: string;
@@ -133,14 +152,17 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => view.unmount());
   view = createRoot(host);
-  posts.length = pushed.length = queued.length = 0;
+  account = "claude";
+  makerError = null;
+  asked.length = posts.length = pushed.length = queued.length = 0;
 });
 after(() => dom.window.close());
 
 void test("the open chat is offered clean and is not attached by default", async () => {
   await open("feedback");
   assert.equal(checked(box(msg("ask_for_help.item_system"))), true);
-  assert.equal(checked(box(msg("ask_for_help.item_log"))), true);
+  // The names of projects and folders can be in the log.
+  assert.equal(checked(box(msg("ask_for_help.item_log"))), false);
   assert.ok(box(msg("ask_for_help.item_chat")));
   assert.equal(checked(box(msg("ask_for_help.item_chat"))), false);
   assert.match(document.body.textContent!, /\[removed\] in chat-1/);
@@ -156,15 +178,20 @@ void test("a server without the route gives an honest error and keeps the text",
   assert.equal(posts[0]!.body.message, "The list is slow");
   assert.deepEqual(
     posts[0]!.body.attachments.map((item) => item.content),
-    ["Skynet 1.2.3\nmacOS 27", "line one"],
+    ["Skynet 1.2.3\nmacOS 27"],
   );
   assert.ok(document.body.textContent!.includes(msg("ask_for_help.failed_unavailable")));
   assert.ok(!document.body.textContent!.includes("Not Found"));
   assert.equal(field()!.value, "The list is slow");
 
   answer = () => Response.json({ reference: "FB-123" }, { status: 201 });
+  await act(async () => box(msg("ask_for_help.item_log"))!.click());
   await press(msg("ask_for_help.retry"));
   assert.equal(posts.length, 2);
+  assert.deepEqual(
+    posts[1]!.body.attachments.map((item) => item.content),
+    ["Skynet 1.2.3\nmacOS 27", "line one"],
+  );
   assert.ok(document.body.textContent!.includes("FB-123"));
 });
 
@@ -209,4 +236,31 @@ void test("an agent gets the prompt only after the new chat is open", async () =
   assert.equal(queued.length, 1);
   assert.match(String(queued[0]), /The app froze[\s\S]*Skynet 1\.2\.3[\s\S]*line one/);
   assert.doesNotMatch(String(queued[0]), /in chat-1/);
+});
+
+void test("a report goes to OpenAI only from a Codex chat, after the choice that names the logs", async () => {
+  await open("feedback");
+  assert.ok(!document.body.textContent!.includes(msg("ask_for_help.receiver_maker")));
+  await act(async () => view.unmount());
+  view = createRoot(host);
+
+  account = "codex-a1";
+  await open("feedback");
+  await type("It stops");
+  assert.ok(!document.body.textContent!.includes(msg("ask_for_help.maker_logs")));
+  await press(msg("ask_for_help.receiver_maker"));
+  assert.ok(document.body.textContent!.includes(msg("ask_for_help.maker_logs")));
+  assert.equal(box(msg("ask_for_help.item_system")), null);
+  assert.deepEqual(asked, []);
+
+  makerError = "no_session";
+  await press(msg("ask_for_help.maker_submit"));
+  assert.ok(document.body.textContent!.includes(msg("ask_for_help.maker_no_session")));
+  assert.equal(field()!.value, "It stops");
+
+  makerError = null;
+  await press(msg("ask_for_help.maker_submit"));
+  assert.deepEqual(asked.at(-1), ["requests", "sendToMaker", "chat-1", "It stops"]);
+  assert.ok(document.body.textContent!.includes("openai-7"));
+  assert.equal(posts.length, 0);
 });

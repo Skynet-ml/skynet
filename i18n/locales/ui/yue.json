@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "基本",
   "telemetry.full": "完整",
   "telemetry.hint_off": "唔會傳送任何嘢。",
-  "telemetry.hint_minimal": "如果有資料，當中會包括你用邊啲 CLI 同模型、Token 數量、回覆需時，同埋代表呢部電腦嘅隨機代碼。絕對唔會包括你嘅訊息、回覆或者檔案。",
-  "telemetry.hint_full": "如果有資料，當中會包括你用邊啲 CLI 同模型（包括自訂嘅）、Token 數量、回覆需時、錯誤報告、速度資料，同埋代表呢部電腦嘅隨機代碼。絕對唔會包括你嘅訊息、回覆或者檔案。",
   "telemetry.confirm_title": "儲存呢個使用資料選擇？",
   "telemetry.confirm": "儲存",
   "telemetry.cancel": "取消",

@@ -4,8 +4,8 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 
 /**
  * The administrator's managed policy as the desktop app reads it. The chat engine (T3) reads the same policy for
- * itself; this file follows T3's rules (`managedPolicyFile.ts`), because the cookie import runs in this process.
- * Only macOS: the cookie import does not exist on another system.
+ * itself; this file follows T3's rules (`managedPolicyFile.ts`), because the cookie import and the app update run in
+ * this process. Only macOS: neither exists on another system.
  * Every doubt is an error and never "no policy": a caller must refuse when `readManagedPolicy` throws.
  */
 export const POLICY_FILE = "/Library/Application Support/T3Code/policy.json";
@@ -18,7 +18,7 @@ const REMOTE_MAX_CHARACTERS = 1024 * 1024;
 
 export interface PolicyDocument {
   organization: string;
-  limits?: { browserCookieImport?: boolean };
+  limits?: { browserCookieImport?: boolean; updates?: { mode: "auto" | "off" } };
   remote?: { url: string; publicKeys: string[]; required?: boolean };
 }
 
@@ -227,5 +227,21 @@ export async function allowsCookieImport(policy: Promise<PolicyDocument | null>)
     return (await policy)?.limits?.browserCookieImport !== false;
   } catch {
     return false;
+  }
+}
+
+/** Why the policy turns the app's updates off, or null when they may run. `managedBy` is the organization that says so. */
+export interface UpdatesOff {
+  reason: string;
+  managedBy: string | null;
+}
+
+/** As in T3, a policy that cannot be used also turns the updates off. */
+export async function updatesOff(policy: Promise<PolicyDocument | null>): Promise<UpdatesOff | null> {
+  try {
+    const found = await policy;
+    return found?.limits?.updates?.mode === "off" ? { reason: `${found.organization} manages the updates of this app`, managedBy: found.organization } : null;
+  } catch {
+    return { reason: "the managed policy of this computer cannot be used. Contact your administrator", managedBy: null };
   }
 }

@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "基本",
   "telemetry.full": "完整",
   "telemetry.hint_off": "不会发送任何内容。",
-  "telemetry.hint_minimal": "如有数据，其中会包括你使用的 CLI 和模型、token 数量、回答耗时，以及这台电脑的随机代码。绝不包括你的消息、回答或文件。",
-  "telemetry.hint_full": "如有数据，其中会包括你使用的 CLI 和模型（包括自定义的）、token 数量、回答耗时、错误报告、速度数据，以及这台电脑的随机代码。绝不包括你的消息、回答或文件。",
   "telemetry.confirm_title": "保存对使用数据的这项选择？",
   "telemetry.confirm": "保存",
   "telemetry.cancel": "取消",

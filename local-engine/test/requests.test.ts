@@ -196,3 +196,32 @@ test("a link: no, then a computer; and a move that the agent asks for", async ()
   assert.ok((await second.chat.threads.list()).some(({ title }) => title === "move"));
   move.stop();
 });
+
+test("a report that the user asked for: T3 closes it here and sends nothing", async () => {
+  const chat = await open("report");
+  const texts = { kind: "bug", subject: "create_threads", expected: "One chat.", actual: "Two chats.", workaround: "None." };
+  const report = (subject: string) => `${use("t3_feedback", { ...texts, subject, userRequested: true, turns: 1 })}[[say:done]]`;
+  await chat.say(report("create_threads"));
+  const asked = await chat.request();
+  await chat.frame("turn_end");
+  assert.deepEqual([asked.kind, asked.status, asked.answerable], ["feedback", "pending", true]);
+  const { outline, conversation, ...shownTexts } = asked.report!;
+  assert.deepEqual(shownTexts, texts);
+  assert.ok(outline!.steps.length > 0 && outline!.steps.every((step) => step.text === undefined));
+  assert.ok(conversation!.steps.some((step) => step.type === "user" && step.text !== undefined));
+
+  assert.equal((await first.chat.requests.closeReport("report", asked.id, "send")).status, "cancelled", "T3 has no receiver");
+  await assert.rejects(first.chat.requests.closeReport("report", asked.id, "decline"), { reason: "already_answered" });
+
+  await chat.say(report("t3_feedback"));
+  const next = await chat.until(() => chat.asked().findLast(({ id, status }) => status === "pending" && id !== asked.id), "the second report");
+  assert.equal((await first.chat.requests.closeReport("report", next.id, "decline")).status, "declined");
+  await assert.rejects(first.chat.requests.sendToMaker("report"), { code: "unsupported", reason: "not_supported" });
+  chat.stop();
+});
+
+test("a chat that never ran has nothing for the maker of the CLI", async () => {
+  const chat = await open("never-ran");
+  await assert.rejects(first.chat.requests.sendToMaker("never-ran"), { code: "refused", reason: "no_session" });
+  chat.stop();
+});

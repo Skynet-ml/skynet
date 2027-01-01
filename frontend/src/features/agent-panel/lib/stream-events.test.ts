@@ -397,6 +397,19 @@ test("a patch that replaces earlier text passes how much it replaces", () => {
   ]);
 });
 
+test("tool_end is Skynet's own only when the server says true", () => {
+  const end = { tool: "update_wizard_state", status: "ok" };
+  const calls = dispatch([
+    ["tool_end", { ...end, id: "c1", own: true }],
+    ["tool_end", { ...end, id: "c2" }],
+    ["tool_end", { ...end, id: "c3", own: "true" }],
+  ]);
+  assert.deepEqual(
+    calls.map(([, data]) => (data as { own?: true }).own),
+    [true, undefined, undefined],
+  );
+});
+
 test("tool_end says when work that goes on has no stop of its own", () => {
   const end = { tool: "bash", status: "ok", background: true };
   const calls = dispatch([
