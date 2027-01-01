@@ -27,6 +27,10 @@ from ..safe_paths import check_links, replace_file
 PICKED_FOLDERS_FILE = "picked-folders.json"
 # The Git worktrees of picked projects that a chat works in: ``{worktree: project folder}``.
 WORKTREE_FOLDERS_FILE = "worktree-folders.json"
+# The names that WSL gave to folders that passed the check: ``{WSL path: the folder that passed}``.
+WSL_FOLDERS_FILE = "wsl-folders.json"
+# Windows has two names for the same share.
+_WSL_HOSTS = ("wsl$", "wsl.localhost")
 # The same name as in ``scratchFolderRoot`` of the chat engine. Each chat without a project gets a folder in it.
 _ENGINE_SCRATCH = "scratch"
 # The same bound as MAX_PICKED_FOLDERS in desktop/src/main/folders.ts.
@@ -59,6 +63,7 @@ _WINDOWS_CLOSED_VARIABLES = (
 # The usual places, for a process that starts without the variables.
 _WINDOWS_CLOSED_NAMES = ("Windows", "Program Files", "Program Files (x86)", "ProgramData")
 _worktrees_lock = threading.Lock()
+_wsl_lock = threading.Lock()
 
 
 def _canonical(path: str | Path) -> str:
@@ -190,6 +195,23 @@ def folder_refusal(path: str) -> str | None:
     return None
 
 
+def _picked_entries(state_dir: str) -> list[str]:
+    """Read the picked folders as the desktop app wrote them.
+
+    Args:
+        state_dir: The desktop app's local state folder.
+
+    Returns:
+        The entries. A missing or damaged list gives none.
+    """
+    try:
+        entries = json.loads((Path(state_dir) / PICKED_FOLDERS_FILE).read_text(encoding="utf-8"))
+    # A deeply nested list makes the parser raise RecursionError.
+    except (OSError, ValueError, RecursionError):
+        return []
+    return [entry for entry in entries if isinstance(entry, str)] if isinstance(entries, list) else []
+
+
 def _picked_roots(state_dir: str) -> list[Path]:
     """Read the picked folders, resolved.
 
@@ -199,16 +221,9 @@ def _picked_roots(state_dir: str) -> list[Path]:
     Returns:
         The resolved absolute entries. A missing or damaged list gives none.
     """
-    try:
-        entries = json.loads((Path(state_dir) / PICKED_FOLDERS_FILE).read_text(encoding="utf-8"))
-    # A deeply nested list makes the parser raise RecursionError.
-    except (OSError, ValueError, RecursionError):
-        return []
-    if not isinstance(entries, list):
-        return []
     roots: list[Path] = []
-    for entry in entries:
-        if not isinstance(entry, str) or not Path(entry).is_absolute():
+    for entry in _picked_entries(state_dir):
+        if not Path(entry).is_absolute():
             continue
         try:
             check_links(entry)
@@ -218,22 +233,38 @@ def _picked_roots(state_dir: str) -> list[Path]:
     return [*roots, *_worktree_roots(state_dir, roots)]
 
 
-def _worktrees(state_dir: str) -> dict[str, str]:
-    """Read the worktrees that chats work in.
+def _folder_map(state_dir: str, name: str) -> dict[str, str]:
+    """Read a file that gives each folder the folder that opens it.
 
     Args:
         state_dir: The desktop app's local state folder.
+        name: The file's name.
 
     Returns:
-        The project folder of each worktree. A missing or damaged file gives none.
+        The folders. A missing or damaged file gives none.
     """
     try:
-        data = json.loads((Path(state_dir) / WORKTREE_FOLDERS_FILE).read_text(encoding="utf-8"))
+        data = json.loads((Path(state_dir) / name).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(data, dict):
         return {}
-    return {path: project for path, project in data.items() if isinstance(project, str)}
+    return {path: opener for path, opener in data.items() if isinstance(opener, str)}
+
+
+def _write_folder_map(state_dir: str, name: str, entries: dict[str, str]) -> None:
+    """Replace a file that :func:`_folder_map` reads. The caller holds the lock of the file.
+
+    Args:
+        state_dir: The desktop app's local state folder.
+        name: The file's name.
+        entries: The folders.
+    """
+    file = Path(state_dir) / name
+    file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(entries), encoding="utf-8")
+    replace_file(tmp, file)
 
 
 def _worktree_roots(state_dir: str, picked: list[Path]) -> list[Path]:
@@ -247,7 +278,7 @@ def _worktree_roots(state_dir: str, picked: list[Path]) -> list[Path]:
         The worktrees. When the project leaves the picked list, its worktrees close too.
     """
     roots = []
-    for path, project in _worktrees(state_dir).items():
+    for path, project in _folder_map(state_dir, WORKTREE_FOLDERS_FILE).items():
         try:
             check_links(path)
             real, home = Path(path).resolve(), Path(project)
@@ -285,14 +316,73 @@ def record_worktree(path: str | Path, project: str | Path, state_dir: str) -> No
         project: The project folder.
         state_dir: The desktop app's local state folder.
     """
-    file = Path(state_dir) / WORKTREE_FOLDERS_FILE
     with _worktrees_lock:
-        entries = {known: home for known, home in _worktrees(state_dir).items() if Path(known).is_dir()}
+        known = _folder_map(state_dir, WORKTREE_FOLDERS_FILE)
+        entries = {folder: home for folder, home in known.items() if Path(folder).is_dir()}
         entries[str(Path(path).resolve())] = str(Path(project).resolve())
-        file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = file.with_name(f"{file.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(entries), encoding="utf-8")
-        replace_file(tmp, file)
+        _write_folder_map(state_dir, WORKTREE_FOLDERS_FILE, entries)
+
+
+def _wsl_key(path: str) -> str | None:
+    """Give the one spelling of a folder in WSL that the checks compare.
+
+    Args:
+        path: The path as Windows names it.
+
+    Returns:
+        The path with one host name and no case in the name of the Linux system. ``None`` when the path is not in WSL
+        or has a part that can lead somewhere else.
+    """
+    # Linux tells folders apart by case, so the rest of the path keeps its case.
+    parts = path.replace("/", "\\").removesuffix("\\").split("\\")
+    if len(parts) < 4 or parts[:2] != ["", ""] or parts[2].casefold() not in _WSL_HOSTS or "\0" in path:
+        return None
+    if any(part in {"", ".", ".."} for part in parts[3:]):
+        return None
+    return "\\".join(["", "", "wsl.localhost", parts[3].casefold(), *parts[4:]])
+
+
+def is_picked_for_wsl(path: str, state_dir: str) -> bool:
+    """Tell whether the engine in a Linux system may open a folder.
+
+    A link in WSL can lead to any folder, and a look at it from here would start the Linux system. So a WSL folder
+    passes only as the exact folder that the user picked, not as a folder below it.
+
+    Args:
+        path: A Windows folder, or a folder in WSL as Windows names it.
+        state_dir: The desktop app's local state folder; empty refuses every path.
+
+    Returns:
+        True for a picked folder, and for the WSL name of a folder that is still picked.
+    """
+    key = _wsl_key(path)
+    if key is None:
+        return is_picked(path, state_dir)
+    if not state_dir:
+        return False
+    if any(_wsl_key(entry) == key for entry in _picked_entries(state_dir)):
+        return True
+    opener = _folder_map(state_dir, WSL_FOLDERS_FILE).get(key)
+    return opener is not None and is_picked(opener, state_dir)
+
+
+def record_wsl_folder(path: str, opener: str, state_dir: str) -> None:
+    """Keep the WSL name of a Windows folder, which the chat sends in place of the folder from then on.
+
+    Args:
+        path: The name that the engine gave.
+        opener: The folder that passed :func:`is_picked_for_wsl`.
+        state_dir: The desktop app's local state folder.
+    """
+    key = _wsl_key(path)
+    # A WSL folder opens only itself, so its name needs no entry.
+    if key is None or _wsl_key(opener) is not None:
+        return
+    with _wsl_lock:
+        entries = _folder_map(state_dir, WSL_FOLDERS_FILE)
+        entries.pop(key, None)
+        entries[key] = opener
+        _write_folder_map(state_dir, WSL_FOLDERS_FILE, dict(list(entries.items())[-MAX_PICKED_FOLDERS:]))
 
 
 def is_picked(path: str | Path, state_dir: str) -> bool:

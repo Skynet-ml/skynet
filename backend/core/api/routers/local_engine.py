@@ -33,7 +33,7 @@ from pydantic.alias_generators import to_camel
 
 from ...config import settings
 from ...local import worktrees
-from ...local.picked_folders import is_picked
+from ...local.picked_folders import is_picked, is_picked_for_wsl, record_wsl_folder
 from ...local.t3 import accounts, own_modes
 from ...local.t3.arguments import check_arguments
 from ...local.t3.client import T3Client, T3DisconnectedError, T3EngineError
@@ -1161,6 +1161,11 @@ def create_local_engine_router() -> APIRouter:
                 body.args = _plain(body.args)
                 if notes:
                     body.args[2] = as_user(body.args[2]) + notes
+            opens_wsl = (group, method) == ("sshComputers", "openWslFolder")
+            if opens_wsl:
+                folder = body.args[0]["folder"]
+                if not await asyncio.to_thread(is_picked_for_wsl, folder, settings.local_state_dir):
+                    raise DomainError("local.folder_not_picked", status=403)
             if (group, method) == ("guestLinks", "send"):
                 await check_guest_message(client, *body.args)
             cancels = (group, method) == ("turns", "cancelQueued") and len(body.args) == 2
@@ -1172,6 +1177,8 @@ def create_local_engine_router() -> APIRouter:
                     result = await client.call(group, method, *body.args)
             else:
                 result = await client.call(group, method, *body.args)
+            if opens_wsl:
+                await asyncio.to_thread(record_wsl_folder, result["folder"], folder, settings.local_state_dir)
             if cancels:
                 keep_notices(body.args[0], cancelled)
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":

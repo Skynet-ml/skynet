@@ -67,6 +67,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/usage/redeemReset":
             account = json.loads(body)[0]
             self.reply(200, {"result": {"outcome": "noCredit" if account == "codex" else "reset", "warning": None}})
+        elif self.path == "/v1/sshComputers/openWslFolder":
+            folder = json.loads(body)[0]["folder"]
+            in_wsl = folder if folder.startswith("\\\\") else "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\app"
+            self.reply(200, {"result": {"environmentId": "e1", "name": "Ubuntu", "project": "p1", "folder": in_wsl}})
         else:
             self.reply(200, {"result": {"path": self.path, "args": json.loads(body)}})
 
