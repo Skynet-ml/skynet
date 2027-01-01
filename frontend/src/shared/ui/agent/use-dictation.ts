@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { EngineError } from "@/features/local-engine";
 import { useWait } from "@/shared/hooks/use-wait";
 import {
   ApiError,
@@ -10,7 +11,7 @@ import {
   startLocalDictation,
   transcribeAudio,
 } from "@/shared/lib/api";
-import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { readDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
 import { chosenMicrophone } from "@/shared/lib/microphones";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -23,6 +24,14 @@ import {
   type LiveTranscription,
 } from "./live-transcription";
 import { cleanDictation } from "./dictation-cleanup";
+import {
+  cleanUpWords,
+  openEngineStream,
+  prepareEngineDictation,
+  speechFailure,
+  transcribeWithEngine,
+  type EngineSource,
+} from "./engine-dictation";
 import { offlineLanguage, prepareOfflineDictation, type ModelProgress } from "./local-dictation";
 
 /** The composer's voice state: recording live, transcribing the take, or
@@ -41,6 +50,8 @@ const SILENCE_MS = 60_000;
 // Three failures this close together are not chance, so the mic rests as long again.
 const FAILURE_LIMIT = 3;
 const FAILURE_WINDOW_MS = 10_000;
+// The engine's own model works through the rest of a take after the user stops.
+const ENGINE_FINISH_MS = 60_000;
 const NO_WORDS: LiveText = { final: "", partial: "" };
 // Kept for the page's life, so a new composer shows no microphone that it must hide again.
 let offlineMissing = false;
@@ -67,8 +78,9 @@ function cutOff(): string {
  * where the stream does not start the clip goes to ``POST /transcribe``
  * instead. Safari records AAC-in-MP4, everywhere else webm/opus.
  *
- * In the desktop app's local mode the app's own backend makes the text, and only
- * that: where it fails the take fails, and the audio goes nowhere else.
+ * In the desktop app's local mode the app's own backend makes the text, or the source that the
+ * user chose in the settings, and only that: where it fails the take fails, and the audio goes
+ * nowhere else.
  *
  * With ``onRecording`` a take makes no text at all: the caller gets the recording.
  */
@@ -77,6 +89,7 @@ export function useDictation({
   onNotice,
   onEnd,
   onRecording,
+  draft,
   outlives = false,
   language,
 }: {
@@ -89,6 +102,8 @@ export function useDictation({
   onEnd?: () => void;
   /** Receives the recording itself in place of its words, for a model that takes audio. */
   onRecording?: (file: File) => void;
+  /** The text that the words come after. The model that corrects the words reads it. */
+  draft?: () => string;
   /** Hand over the words of a finished take also after an unmount: `onText` reaches a draft
    *  that the host does not own. */
   outlives?: boolean;
@@ -155,6 +170,10 @@ export function useDictation({
   const onRecordingRef = React.useRef(onRecording);
   // The running take gives its recording. A model change in the take does not change that.
   const rawRef = React.useRef(false);
+  // The running take gets its words here, also when the user changes the setting in the take.
+  const sourceRef = React.useRef<EngineSource | null>(null);
+  const draftRef = React.useRef(draft);
+  const otherSource = useDevicePrefs().dictationSource !== "";
   const outlivesRef = React.useRef(outlives);
   // The user finished the take and its words are on their way.
   const settledRef = React.useRef(false);
@@ -163,8 +182,9 @@ export function useDictation({
     onNoticeRef.current = onNotice;
     onEndRef.current = onEnd;
     onRecordingRef.current = onRecording;
+    draftRef.current = draft;
     outlivesRef.current = outlives;
-  }, [onText, onNotice, onEnd, onRecording, outlives]);
+  }, [onText, onNotice, onEnd, onRecording, draft, outlives]);
 
   const teardown = React.useCallback(() => {
     takeRef.current += 1;
@@ -213,20 +233,43 @@ export function useDictation({
     [show],
   );
 
+  const releaseMic = React.useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setStream(null);
+    recorderRef.current = null;
+  }, []);
+
   // Hand over a take's words. A take that ended by itself also says why.
   const deliver = React.useCallback(
     (text: string, notice?: string, incomplete = false) => {
-      teardown();
-      setState({ kind: "idle" });
       const prefs = readDevicePrefs();
       const clean = isLocalMode()
         ? cleanDictation(text, offlineLanguage(language), prefs.removeHesitation, prefs.removeRepeats)
         : text;
-      // A take of only "um" has no words.
-      if (clean) onTextRef.current(clean, incomplete);
-      if (notice) onNoticeRef.current?.(notice);
+      const hand = (words: string, reason?: string) => {
+        teardown();
+        setState({ kind: "idle" });
+        // A take of only "um" has no words.
+        if (words) onTextRef.current(words, incomplete);
+        if (reason) onNoticeRef.current?.(reason);
+      };
+      if (!isLocalMode() || !prefs.dictationCleanUp || !clean || incomplete) {
+        hand(clean, notice);
+        return;
+      }
+      const take = takeRef.current;
+      releaseMic();
+      cleanUpWords(clean, draftRef.current?.() ?? "").then(
+        (words) => {
+          if (take === takeRef.current) hand(words || clean, notice);
+        },
+        () => {
+          if (take === takeRef.current) hand(clean, notice ?? msg("agent.composer.clean_up_failed"));
+        },
+      );
     },
-    [language, teardown],
+    [language, releaseMic, teardown],
   );
 
   const start = React.useCallback(async () => {
@@ -250,9 +293,21 @@ export function useDictation({
     setStarting(true);
     const raw = Boolean(onRecordingRef.current);
     rawRef.current = raw;
-    const offline = isLocalMode() && !raw ? offlineLanguage(language) : null;
+    const source = isLocalMode() && !raw ? readDevicePrefs().dictationSource || null : null;
+    sourceRef.current = source;
+    const offline = isLocalMode() && !raw && !source ? offlineLanguage(language) : null;
+    let engineLive = false;
     let stream: MediaStream;
     try {
+      if (source) {
+        const ready = await prepareEngineDictation(source);
+        if (take !== takeRef.current) return;
+        if ("error" in ready) {
+          fail(ready.error, REASON_DISMISS_MS);
+          return;
+        }
+        engineLive = ready.live;
+      }
       if (offline) {
         const ready = canStreamLive()
           ? await prepareOfflineDictation(
@@ -343,12 +398,15 @@ export function useDictation({
       fail(msg("agent.composer.mic_unavailable"));
       return;
     }
-    if (raw || !canStreamLive()) return;
+    if (raw || !canStreamLive() || (source && !engineLive)) return;
     liveRef.current = openLiveTranscription({
       stream,
-      requestSession: offline
-        ? (signal) => startLocalDictation(offline, readDevicePrefs().skipSilence, signal)
-        : startLiveTranscription,
+      requestSession: source
+        ? openEngineStream
+        : offline
+          ? (signal) => startLocalDictation(offline, readDevicePrefs().skipSilence, signal)
+          : startLiveTranscription,
+      ...(source && { finishTimeoutMs: ENGINE_FINISH_MS }),
       hints: languageHints([...(language ? [language] : []), ...navigator.languages]),
       onText: (words) => {
         if (take !== takeRef.current) return;
@@ -395,25 +453,23 @@ export function useDictation({
         if (notice) onNoticeRef.current?.(msg("agent.composer.recording_stopped"));
         return;
       }
+      const source = sourceRef.current;
       // Offline audio never leaves this computer.
-      if (isLocalMode()) {
+      if (isLocalMode() && !source) {
         fail(msg("agent.composer.offline_failed"));
         return;
       }
       const blob = new Blob(chunksRef.current, { type: mimeRef.current });
       chunksRef.current = [];
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      setStream(null);
-      recorderRef.current = null;
+      releaseMic();
       const ctrl = new AbortController();
       finalRef.current = ctrl;
       void (async () => {
         try {
           const filename = mimeRef.current.startsWith("audio/mp4") ? "take.m4a" : "take.webm";
-          const { text } = await transcribeAudio(blob, filename, language, {
-            signal: ctrl.signal,
-          });
+          const { text } = source
+            ? { text: await transcribeWithEngine(source, blob) }
+            : await transcribeAudio(blob, filename, language, { signal: ctrl.signal });
           if (take !== takeRef.current) return;
           const clean = (text ?? "").trim();
           // Silence or a decode miss isn't a draft — surface it as a
@@ -422,7 +478,8 @@ export function useDictation({
           deliver(clean, notice);
         } catch (err) {
           if (take !== takeRef.current) return;
-          const reason = blockedReason(err);
+          const reason =
+            source && err instanceof EngineError ? speechFailure(err) : blockedReason(err);
           if (reason) fail(reason, REASON_DISMISS_MS);
           else fail(msg("agent.composer.transcribe_failed"));
         } finally {
@@ -430,7 +487,7 @@ export function useDictation({
         }
       })();
     },
-    [deliver, fail, language, teardown],
+    [deliver, fail, language, releaseMic, teardown],
   );
 
   // The stream already has the words, so the recording is only sent where it failed.
@@ -515,7 +572,7 @@ export function useDictation({
     wait,
     downloading,
     // A recording needs no speech model.
-    available: available || Boolean(onRecording),
+    available: available || otherSource || Boolean(onRecording),
     starting,
     live,
     stream,

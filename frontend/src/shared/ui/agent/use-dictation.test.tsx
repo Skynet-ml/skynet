@@ -1726,3 +1726,213 @@ void it("local mode says why no take can start, and never opens the mic for it",
     });
   }
 });
+
+/** Run in local mode with the chat engine. `answer` gives the result of a speech method. */
+async function withEngine(
+  prefs: Parameters<typeof setDevicePrefs>[0],
+  answer: (method: string, args: unknown[]) => unknown,
+  run: (asked: Array<{ method: string; args: unknown[] }>) => Promise<void>,
+) {
+  const asked: Array<{ method: string; args: unknown[] }> = [];
+  const hosted = globalThis.fetch;
+  const env = dom.window as unknown as { __APP_ENV__?: object };
+  const before = env.__APP_ENV__;
+  env.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", appVersion: "0", localMode: true };
+  Object.assign(globalThis, {
+    WebSocket: FakeSocket,
+    AudioWorkletNode: FakeWorkletNode,
+    AudioContext: FakeAudioContext,
+    // Two channels, so the test sees that they become one.
+    OfflineAudioContext: class {
+      async decodeAudioData() {
+        return { length: 2, numberOfChannels: 2, getChannelData: () => new Float32Array([0, 1]) };
+      }
+    },
+  });
+  FakeSocket.last = null;
+  globalThis.fetch = async (url, init) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.startsWith("/local/dictation")) return Response.json(READY);
+    const [, method] = pathname.split("/v1/speech/");
+    if (!method) {
+      assert.ok(pathname.startsWith("/local/engine"), `not a local route: ${pathname}`);
+      return Response.json({ on: true, ready: true, state: "ready" });
+    }
+    const { args } = JSON.parse(String(init!.body)) as { args: unknown[] };
+    asked.push({ method, args });
+    const result = await answer(method, args);
+    return result instanceof Response ? result : Response.json({ result: result ?? null });
+  };
+  setDevicePrefs(prefs);
+  try {
+    await run(asked);
+    assert.equal(calls.length, 0, "Skynet's own cloud gets no recording");
+  } finally {
+    globalThis.fetch = hosted;
+    env.__APP_ENV__ = before;
+    setDevicePrefs({ dictationSource: "", dictationCleanUp: false, dictationRouterModel: "" });
+    dom.window.localStorage.clear();
+  }
+}
+const engineRefusal = (status: number, reason: string) =>
+  Response.json({ code: "refused", message: "no", reason }, { status });
+const KEYS = { openai: true, xai: true, openrouter: true, elevenlabs: false };
+const LIVE_ENGINE = {
+  kind: "ready",
+  models: [{ id: "live", active: true, state: "installed", live: true }],
+};
+/** Say one thing into the recorder and end the take. */
+async function sayAndFinish(view: { current: Dictation | null }) {
+  await startTake(view);
+  recorders.at(-1)!.speak("my voice");
+  await React.act(async () => view.current!.finish());
+  await settle();
+}
+
+void it("a chosen company gets the whole recording at the end, by its name, and no live stream", async () => {
+  await withEngine(
+    { dictationSource: "openrouter", dictationRouterModel: "maker/ears" },
+    (method) => (method === "keys" ? KEYS : { text: "Company words" }),
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      assert.deepEqual(view.texts, ["Company words"]);
+      assert.deepEqual(asked.map(({ method }) => method), ["keys", "transcribe"]);
+      const [sent] = asked[1]!.args as [{ by: string; model: string; data: string }];
+      assert.equal(sent.by, "openrouter");
+      assert.equal(sent.model, "maker/ears");
+      assert.equal(atob(sent.data).length, 4, "two samples of one channel");
+      assert.equal(FakeSocket.last, null);
+      await unmount();
+    },
+  );
+});
+
+void it("a company with no key says so before the microphone opens", async () => {
+  await withEngine(
+    { dictationSource: "elevenlabs" },
+    () => KEYS,
+    async (asked) => {
+      const { view, unmount } = await mount();
+      const prompts = micPrompts.length;
+      await React.act(async () => void view.current!.start());
+      await settle();
+      assert.equal(message(view), text("agent.composer.speech_key_missing"));
+      assert.equal(micPrompts.length, prompts);
+      assert.deepEqual(asked.map(({ method }) => method), ["keys"]);
+      await unmount();
+    },
+  );
+});
+
+void it("a refused key is said, and no words arrive", async () => {
+  await withEngine(
+    { dictationSource: "openai" },
+    (method) => (method === "keys" ? KEYS : engineRefusal(409, "rejected-key")),
+    async () => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      assert.equal(message(view), text("agent.composer.speech_key_rejected"));
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
+});
+
+void it("words of a take that the user threw away never arrive", async () => {
+  const late = deferred<object>();
+  await withEngine(
+    { dictationSource: "openai" },
+    (method) => (method === "keys" ? KEYS : late.promise),
+    async () => {
+      const { view, unmount } = await mount();
+      await sayAndFinish(view);
+      await React.act(async () => view.current!.discard());
+      late.resolve({ text: "Too late" });
+      await settle();
+      assert.deepEqual(view.texts, []);
+      await unmount();
+    },
+  );
+});
+
+void it("the engine's live model writes while the user talks", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) =>
+      ({
+        engine: LIVE_ENGINE,
+        startLive: { id: "take" },
+        sendLive: { committed: "Hello", tentative: " wor" },
+        finishLive: { text: "Hello world" },
+      })[method],
+    async (asked) => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      recorders.at(-1)!.speak("my voice");
+      await React.act(async () => {
+        for (let block = 0; block < 5; block += 1) FakeWorkletNode.last!.speak();
+      });
+      await settle();
+      assert.ok(asked.some(({ method }) => method === "sendLive"));
+      await React.act(async () => view.current!.finish());
+      await settle();
+      assert.deepEqual(view.texts, ["Hello world"]);
+      assert.ok(!asked.some(({ method }) => method === "transcribe"));
+      assert.equal(FakeSocket.last, null);
+      await unmount();
+    },
+  );
+});
+
+void it("a live take that breaks is written from the whole recording", async () => {
+  await withEngine(
+    { dictationSource: "engine" },
+    (method) =>
+      ({
+        engine: LIVE_ENGINE,
+        startLive: { id: "take" },
+        sendLive: engineRefusal(409, "stream_ended"),
+        transcribe: { text: "From the recording" },
+      })[method],
+    async () => {
+      const { view, unmount } = await mount();
+      await startTake(view);
+      await settle();
+      recorders.at(-1)!.speak("my voice");
+      await React.act(async () => {
+        for (let block = 0; block < 5; block += 1) FakeWorkletNode.last!.speak();
+      });
+      await settle();
+      await React.act(async () => view.current!.finish());
+      await settle();
+      assert.deepEqual(view.texts, ["From the recording"]);
+      await unmount();
+    },
+  );
+});
+
+void it("a text model corrects the words only when that is on, and a failure keeps them", async () => {
+  let works = true;
+  const answer = (method: string) =>
+    method === "keys"
+      ? KEYS
+      : method === "transcribe"
+        ? { text: "two sorry three" }
+        : works
+          ? { text: "Three." }
+          : engineRefusal(503, "unavailable");
+  await withEngine({ dictationSource: "openai" }, answer, async (asked) => {
+    const { view, unmount } = await mount();
+    await sayAndFinish(view);
+    assert.ok(!asked.some(({ method }) => method === "cleanUp"));
+    setDevicePrefs({ dictationCleanUp: true });
+    await sayAndFinish(view);
+    works = false;
+    await sayAndFinish(view);
+    assert.deepEqual(view.texts, ["two sorry three", "Three.", "two sorry three"]);
+    assert.deepEqual(view.notices, [text("agent.composer.clean_up_failed")]);
+    await unmount();
+  });
+});

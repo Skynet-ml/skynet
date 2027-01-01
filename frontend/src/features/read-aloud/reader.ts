@@ -1,6 +1,7 @@
+import type { EngineVoice, EngineVoices } from "./engine-voices";
 import type { ReadAloudSettingsValue, ReadSpeed, ReadState, SystemVoice } from "./types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { READ_SPEEDS } from "./types.ts";
+import { READ_SPEEDS, VOICE_SOURCES } from "./types.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { mathWords, type SpeechLanguage } from "./math-words.ts";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
@@ -15,9 +16,22 @@ const PIECE_MAX = 300;
 export const READ_ALOUD_DEFAULTS: ReadAloudSettingsValue = {
   enabled: false,
   voice: null,
+  source: "",
+  voices: {},
   speed: 1,
   skipCode: true,
 };
+
+function savedVoices(saved: unknown): EngineVoices {
+  const all = (saved ?? {}) as Record<string, Partial<EngineVoice> | undefined>;
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return Object.fromEntries(
+    VOICE_SOURCES.filter((source) => all[source]).map((source) => [
+      source,
+      { model: text(all[source]?.model), voice: text(all[source]?.voice) },
+    ]),
+  );
+}
 
 export function loadReadAloudSettings(): ReadAloudSettingsValue {
   try {
@@ -25,6 +39,8 @@ export function loadReadAloudSettings(): ReadAloudSettingsValue {
     return {
       enabled: saved.enabled === true,
       voice: typeof saved.voice === "string" ? saved.voice : null,
+      source: VOICE_SOURCES.find((source) => source === saved.source) ?? "",
+      voices: savedVoices(saved.voices),
       speed: READ_SPEEDS.find((speed) => speed === saved.speed) ?? 1,
       skipCode: saved.skipCode !== false,
     };
@@ -166,7 +182,8 @@ async function loadedVoices(synth: SpeechSynthesis): Promise<SpeechSynthesisVoic
   return localVoices(synth);
 }
 
-const languageOf = (text: string, page: string) =>
+/** The language that a text is read in: two letters. */
+export const languageOf = (text: string, page: string) =>
   HEBREW.test(text) ? "he" : /[A-Za-z]/.test(text) ? "en" : page;
 
 function pickVoice(voices: SpeechSynthesisVoice[], wanted: string | null, language: string) {

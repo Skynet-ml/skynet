@@ -53,6 +53,8 @@ const TEXT_MAX = 500;
 /** The choices also go into a cookie of at most 4 KB. */
 const HIDDEN_MODELS_MAX = 1000;
 
+export type DictationSource = "" | "engine" | "openai" | "xai" | "openrouter" | "elevenlabs";
+
 export interface DevicePrefs {
   /** The key that sends a message; the other of Enter and Cmd/Ctrl+Enter adds a line or acts mid-turn. */
   sendKey: "enter" | "mod-enter";
@@ -143,6 +145,18 @@ export interface DevicePrefs {
   removeRepeats: boolean;
   /** Leave silence and background noise out of what offline dictation listens to. */
   skipSilence: boolean;
+  /** Who writes dictated words: "" is the model that Skynet has, "engine" a model of the chat engine, else a company. */
+  dictationSource: DictationSource;
+  /** The OpenRouter model that writes dictated words. */
+  dictationRouterModel: string;
+  /** Dictated words come out in English. */
+  dictationToEnglish: boolean;
+  /** The word that the user says before a correction, or "". */
+  dictationCorrectionWord: string;
+  /** A text model corrects dictated words before they reach the draft. */
+  dictationCleanUp: boolean;
+  /** What the user asks of that model, or "" for the engine's own instructions. */
+  dictationCleanUpInstructions: string;
   /** The dictation key: each press starts or stops, the key is held while speaking, or both by the length of the press. */
   dictationKeyMode: "auto" | "toggle" | "hold";
   /** Whether a bar of a usage limit fills with what is used, or empties with what is left. */
@@ -226,6 +240,12 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   localUsageData: "off",
   removeRepeats: false,
   skipSilence: true,
+  dictationSource: "",
+  dictationRouterModel: "",
+  dictationToEnglish: false,
+  dictationCorrectionWord: "",
+  dictationCleanUp: false,
+  dictationCleanUpInstructions: "",
   dictationKeyMode: "auto",
   usageLimitsAs: "used",
   usageHiddenModels: "",
@@ -329,6 +349,12 @@ const VALID: Record<keyof DevicePrefs, (value: unknown) => boolean> = {
   localUsageData: oneOf("off", "minimal", "full"),
   removeRepeats: isFlag,
   skipSilence: isFlag,
+  dictationSource: oneOf("", "engine", "openai", "xai", "openrouter", "elevenlabs"),
+  dictationRouterModel: (v) => typeof v === "string" && v.length <= 160,
+  dictationToEnglish: isFlag,
+  dictationCorrectionWord: (v) => typeof v === "string" && v.length <= 50,
+  dictationCleanUp: isFlag,
+  dictationCleanUpInstructions: (v) => typeof v === "string" && v.length <= TEXT_MAX,
   dictationKeyMode: oneOf("auto", "toggle", "hold"),
   usageLimitsAs: oneOf("used", "left"),
   usageHiddenModels: (v) => typeof v === "string" && v.length <= HIDDEN_MODELS_MAX,
