@@ -131,6 +131,27 @@ function lookUp(chats: readonly ChatPlace[]) {
 }
 
 /**
+ * Put the chats that have the top place of their part first. A chat that the user just pinned or unpinned has
+ * that place too, when it has only a place for the other part.
+ *
+ * Args:
+ *   ids: The whole order.
+ *   chats: All chats that the list knows. The last entry of a chat counts.
+ *   own: The places of the chats that have no engine key.
+ *
+ * Returns:
+ *   The order with these chats first. All others stay in their order.
+ */
+export function withTopFirst(ids: readonly string[], chats: readonly ChatPlace[], own: OwnPlaces): readonly string[] {
+  const { known, keyOf, isPinned } = lookUp(chats);
+  const isTop = (id: string) => {
+    if (!known.has(id) || keyOf(id) !== null) return false;
+    return (own[slot(id, isPinned(id))] ?? (own[slot(id, !isPinned(id))] && TOP))?.id === TOP.id;
+  };
+  return [...ids.filter(isTop), ...ids.filter((id) => !isTop(id))];
+}
+
+/**
  * The chats that the engine surely moved after this browser saved `ids`: they are in none of the longest
  * lists that are in the engine's order. They do not tell where a web chat was.
  */

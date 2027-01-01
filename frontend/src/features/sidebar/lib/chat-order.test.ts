@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyChatOrder, moveId, ownPlaces, withEngineOrder, withMove, withoutPlaces, type ChatPlace } from "./chat-order.ts";
+import { applyChatOrder, moveId, ownPlaces, withEngineOrder, withMove, withoutPlaces, withTopFirst, type ChatPlace } from "./chat-order.ts";
 
 const rows = (...ids: string[]) => ids.map((id) => ({ id }));
 const ids = (list: Array<{ id: string }>) => list.map((row) => row.id);
@@ -154,4 +154,19 @@ test("a deleted chat loses its places in both parts", () => {
   const [gone, stays] = [{ key: "1", id: "a" }, { key: "2", id: "b" }];
   const own = { web: gone, "pinned:web": gone, other: stays, "pinned:other": stays };
   assert.deepEqual(withoutPlaces(own, (id) => id === "web"), { other: stays, "pinned:other": stays });
+});
+
+test("only a chat with no key that has the top place, or with a place for the other part alone, goes first", () => {
+  const old = { key: "1", id: "a" };
+  const top = { key: "", id: "" };
+  const own = { a: top, old, "pinned:old": top, top, "pinned:fresh": old, unknown: top };
+  const chats = [chat("a", "1"), ...["new", "old", "top", "fresh"].map((id) => chat(id))];
+  assert.deepEqual(withTopFirst(["a", "new", "old", "unknown", "top", "fresh"], chats, own), [
+    "top",
+    "fresh",
+    "a",
+    "new",
+    "old",
+    "unknown",
+  ]);
 });

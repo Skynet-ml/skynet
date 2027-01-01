@@ -312,7 +312,11 @@ void test("the chats of a refused move go with the move that waits behind it", a
 /** Two windows of one browser: one storage, and only the other window hears of a change. */
 async function twoWindows(
   start: string[],
-  body: (windows: Array<() => ReturnType<typeof useChatOrder>>, heard: () => Promise<void>) => Promise<void>,
+  body: (
+    windows: Array<() => ReturnType<typeof useChatOrder>>,
+    heard: () => Promise<void>,
+    setRows: (rows: typeof NO_ROWS) => Promise<void>,
+  ) => Promise<void>,
   rows = NO_ROWS,
 ): Promise<void> {
   calls.length = 0;
@@ -322,16 +326,18 @@ async function twoWindows(
   window.localStorage.setItem(COPIED, "1");
   window.localStorage.removeItem(UNSENT);
   const views: Array<ReturnType<typeof useChatOrder>> = [];
-  const Window = ({ show }: { show: (view: ReturnType<typeof useChatOrder>) => void }) => {
+  const Window = ({ rows, show }: { rows: typeof NO_ROWS; show: (view: ReturnType<typeof useChatOrder>) => void }) => {
     show(useChatOrder(rows));
     return null;
   };
   const roots = [0, 1].map(() => createRoot(document.createElement("div")));
-  await React.act(async () => roots.forEach((root, index) => root.render(<Window show={(view) => void (views[index] = view)} />)));
+  const setRows = (rows: typeof NO_ROWS) =>
+    React.act(async () => roots.forEach((root, index) => root.render(<Window rows={rows} show={(view) => void (views[index] = view)} />)));
+  await setRows(rows);
   const heard = () =>
     React.act(async () => void window.dispatchEvent(new dom.window.StorageEvent("storage", { key: ORDER })));
   try {
-    await body([() => views[0]!, () => views[1]!], heard);
+    await body([() => views[0]!, () => views[1]!], heard, setRows);
   } finally {
     await React.act(async () => roots.forEach((root) => root.unmount()));
   }
@@ -975,6 +981,34 @@ void test("a move of another device during the drag of a web chat shows in both 
       }, WEB_ROW),
     ),
   );
+});
+
+void test("a pin and an unpin of a web chat show in both windows, also while one waits for the engine's next list", async () => {
+  const rows = (pinned: string[]) => ["old", "web"].map((id) => ({ id, pinned: pinned.includes(id) }));
+  await withKeys({ p: "50", q: "51", a: "1", b: "n", c: "n" }, async () => {
+    await React.act(async () => ["50", "51"].forEach((key, index) => place("pq"[index]!, key, { pinned: true })));
+    await withLocks(() =>
+      twoWindows(["p", "old", "q", "a", "web", "b", "c"], async (windows, heard, setRows) => {
+        const show = (pinned: string[], others: string[], when: string) => {
+          const parts = ({ order }: ReturnType<typeof useChatOrder>) =>
+            [pinned, others].map((part) => order.filter((id) => part.includes(id)));
+          assert.deepEqual(windows.map((read) => parts(read())), [[pinned, others], [pinned, others]], when);
+        };
+        await React.act(async () => windows[0]!().changeOrder(["a", "b", "web", "c"], "web"));
+        await heard();
+        // Another device moved "c". The answer tells it before the engine's next list does.
+        await answer(0, { keys: { p: "50", q: "51", c: "0", a: "1", b: "n" }, rewritten: false });
+        await heard();
+        show(["p", "old", "q"], ["c", "a", "b", "web"], "the drag");
+        await setRows(rows(["old", "web"]));
+        show(["web", "p", "old", "q"], ["c", "a", "b"], "the pin");
+        await setRows(rows(["old"]));
+        show(["p", "old", "q"], ["c", "a", "b", "web"], "the unpin");
+        await setRows(rows([]));
+        show(["p", "q"], ["old", "c", "a", "b", "web"], "the unpin of a chat with no place there");
+      }, rows(["old"])),
+    );
+  });
 });
 
 void test("the storage has no copy of the engine's keys", async () => {

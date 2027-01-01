@@ -15,6 +15,7 @@ import {
   withEngineOrder,
   withMove,
   withoutPlaces,
+  withTopFirst,
   type ChatMove,
   type ChatPlace,
   type OwnPlace,
@@ -104,7 +105,11 @@ function settled(
   rows: readonly ChatPlace[],
   moves: readonly ChatMove[],
 ): readonly string[] {
-  if (keptCounts(state, engineOn, known)) return moves.reduce(withMove, state.ids);
+  if (keptCounts(state, engineOn, known)) {
+    // The kept order of another window does not know a pin or an unpin that came after it.
+    const ids = state.behind === known ? withTopFirst(state.ids, [...rows, ...known], state.places ?? {}) : state.ids;
+    return moves.reduce(withMove, ids);
+  }
   return withEngineOrder(state.ids, [...rows, ...withNewKeys(state, known)], state.places ?? {}, moves);
 }
 
