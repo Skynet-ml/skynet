@@ -7,6 +7,7 @@ export {
   engineSummary,
   engineHasChats,
   followEngineChats,
+  holdEngineChatMark,
   isKnownEngineChat,
   knownEngineChat,
   knownEngineChats,

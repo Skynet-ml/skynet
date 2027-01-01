@@ -13,6 +13,7 @@ import {
   engineChatResumed,
   engineSummary,
   followEngineChats,
+  holdEngineChatMark,
   isKnownEngineChat,
   knownEngineChat,
   knownEngineChats,
@@ -618,10 +619,12 @@ async function markInEngine(conversationId: string, unread: boolean): Promise<bo
 /** Tell the server the user read a chat now, so every tab and device clears its unread mark. */
 export async function markConversationSeen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const at = new Date().toISOString();
   const inEngine = await markInEngine(conversationId, false);
   if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), { method: "POST" });
+    if (res.ok && isKnownEngineChat(conversationId)) holdEngineChatMark(conversationId, false, at);
     return res.ok;
   } catch {
     return false;
@@ -631,12 +634,14 @@ export async function markConversationSeen(conversationId: string): Promise<bool
 /** Clear the read mark, so the chat shows unread on every tab and device. */
 export async function markConversationUnseen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  const at = new Date().toISOString();
   const inEngine = await markInEngine(conversationId, true);
   if (inEngine !== null) return inEngine;
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
       method: "DELETE",
     });
+    if (res.ok && isKnownEngineChat(conversationId)) holdEngineChatMark(conversationId, true, at);
     return res.ok;
   } catch {
     return false;

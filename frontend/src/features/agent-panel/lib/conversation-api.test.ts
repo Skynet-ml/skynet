@@ -12,7 +12,7 @@ const stubs: Record<string, string> = {
   // No chat is in the local engine here; `conversation-api.engine.test.ts` has those.
   "@/features/local-engine/chats":
     "export const isKnownEngineChat = () => false;" +
-    ["copyReadMarks", "deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "regenerateEngineTitle", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "setEngineChatUnread", "turnAfter"]
+    ["copyReadMarks", "deleteEngineChat", "engineChatResumed", "engineSummary", "followEngineChats", "holdEngineChatMark", "knownEngineChat", "knownEngineChats", "linkEngineChats", "mergeEngineChats", "noteEngineChat", "patchEngineChat", "regenerateEngineTitle", "planRewind", "readEngineChat", "runRewind", "searchEngineChats", "setEngineChatUnread", "turnAfter"]
       .map((name) => `export const ${name} = 0;`)
       .join(""),
   "./engine-history": "export const engineRows = 0;",

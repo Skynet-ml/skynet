@@ -933,7 +933,9 @@ void test("the CLI's own sign-in opens the page once and ends when the browser f
     if (call.path === `${ENGINE}/signIn`) return { body: { result: { url } } };
     if (call.path === `${ENGINE}/signInFinished`) {
       polls += 1;
-      signedIn = polls === 2;
+      // One answer that does not come does not end the sign-in.
+      if (polls === 1) return { status: 503, body: { code: "disconnected", message: "x", reason: "starting" } };
+      signedIn = polls === 3;
       return { body: { result: signedIn } };
     }
     return undefined;
@@ -960,7 +962,7 @@ void test("the CLI's own sign-in opens the page once and ends when the browser f
     dom.window.open = realOpen;
   }
   assert.deepEqual(opened, [AUTH_URL]);
-  assert.equal(polls, 2);
+  assert.equal(polls, 3);
   assert.deepEqual(engineCalls.find((c) => c.path === `${ENGINE}/signIn`)?.body, { args: [TARGET] });
   assert.doesNotMatch(row("notes").textContent ?? "", /must sign in/);
 });

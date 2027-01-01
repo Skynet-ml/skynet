@@ -20,12 +20,16 @@ const world = {
   push: (_chats: unknown[]) => {},
   end: () => {},
   events: 0,
+  stored: new Map<string, string>(),
   files: new Map<string, () => Promise<Blob>>(),
 };
 Object.assign(globalThis, {
   world,
   window: {
-    localStorage: { getItem: () => null, setItem: () => {} },
+    localStorage: {
+      getItem: (key: string) => world.stored.get(key) ?? null,
+      setItem: (key: string, value: string) => world.stored.set(key, value),
+    },
     dispatchEvent: () => {
       world.events += 1;
     },
@@ -260,6 +264,52 @@ test("a mark that the engine refuses fails; with the engine off, and for a web c
   world.push([chat("o8", { unread: true })]);
   world.end();
   assert.equal((await api.listConversations())?.[0]?.lastSeenAt, day(9));
+});
+
+test("a mark from while the engine was off shows at once, and goes to the engine when it is back", async () => {
+  const later = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const off = () => {
+    throw new EngineError("disconnected", "x", "off");
+  };
+  const seen = async () => Object.fromEntries((await api.listConversations())!.map((each) => [each.id, each.lastSeenAt]));
+  listAnswers([row("w1", { last_seen_at: day(9) }), row("w2", { last_seen_at: null }), row("w3", { last_seen_at: null })]);
+  const chats = [chat("w1", { unread: false }), chat("w2", { unread: true }), chat("w3", { unread: true })];
+  world.push(chats);
+  for (const [id, method] of [["w1", "DELETE"], ["w2", "POST"], ["w3", "POST"]]) world.server.set(`${method} /agent/conversations/${id}/seen`, {});
+  world.answers.set("threads.markRead", off);
+  world.answers.set("threads.markUnread", off);
+  world.end();
+  await api.markConversationUnseen("w1");
+  await api.markConversationSeen("w2");
+  await api.markConversationSeen("w3");
+  listAnswers([row("w1", { last_seen_at: null }), row("w2", { last_seen_at: day(7) }), row("w3", { last_seen_at: day(7) })]);
+  assert.deepEqual(await seen(), { w1: null, w2: day(7), w3: day(7) });
+  assert.equal(engineCalls("threads.markRead").length, 2);
+
+  // The engine is back. The user marks w3 again while the older marks are on their way.
+  world.engine = [];
+  world.answers.set("threads.markUnread", () => undefined);
+  let arrive = () => {};
+  world.answers.set("threads.markRead", () => new Promise<void>((resolve) => (arrive = resolve)));
+  world.push(chats.map((each) => ({ ...each })));
+  assert.equal((await seen()).w1, null);
+  await later();
+  assert.ok((await seen()).w2! > day(5));
+  const again = api.markConversationUnseen("w3");
+  arrive();
+  await later();
+  arrive();
+  assert.equal(await again, true);
+  await later();
+  const marks = world.engine.filter(([name, id]) => String(name).startsWith("threads.mark") && String(id).startsWith("w")).map(([name, id, at]) => [name, id, typeof at]);
+  assert.deepEqual(marks, [
+    ["threads.markUnread", "w1", "undefined"],
+    ["threads.markRead", "w2", "string"],
+    ["threads.markRead", "w3", "string"],
+    ["threads.markUnread", "w3", "undefined"],
+  ]);
+  assert.deepEqual(await seen(), { w1: null, w2: day(5), w3: null });
+  assert.equal(world.stored.get("skynet.engine.read_marks"), "{}");
 });
 
 test("an old read mark goes to the engine one time, and never over a mark that the engine has", async () => {
