@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import PurePath
 from typing import Any
 
 from ..cli_commands import clean
@@ -13,7 +13,7 @@ from .engine import get_engine
 
 
 async def engine_commands(
-    provider_id: str, account_id: str, folder: Path | None
+    provider_id: str, account_id: str, folder: PurePath | None
 ) -> tuple[list[dict[str, Any]], bool] | None:
     """Ask the engine for the commands of a CLI in a folder.
 
