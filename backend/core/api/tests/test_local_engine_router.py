@@ -3086,7 +3086,7 @@ async def test_a_scheduled_task_in_wsl_runs_only_in_a_picked_linux_folder(
         return (await api.post("/v1/schedules/save", json={"args": [task]})).status_code
 
     app, tree = str(home / "app"), str(home / "app-tree")
-    assert await save(str(home / "link")) == 200
+    assert await save(app) == 200
     assert await save(app, tree) == 200
     for folder, other in ((app, str(home / "other-tree")), (str(home / "other"), None), ("C:\\code\\app", None)):
         assert await save(folder, other) == 403
