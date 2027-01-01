@@ -80,6 +80,10 @@ export interface ChatSummary {
   readonly issues?: readonly ChatIssue[];
   /** Only when a program runs in a terminal of the chat: the number of such terminals. */
   readonly runningTerminals?: number;
+  /** Only when subagents of the chat run now: how many. */
+  readonly runningSubagents?: number;
+  /** Only when the chat ran on other accounts before: the last two at most, the oldest first. */
+  readonly earlierAccounts?: readonly string[];
   readonly archived: boolean;
   readonly pinned: boolean;
   readonly done: boolean;

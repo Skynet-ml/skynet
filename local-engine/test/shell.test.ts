@@ -165,3 +165,34 @@ test("a chat says its linked issues and how many of its terminals run a program"
   shell.close();
   assert.equal(open, 0);
 });
+
+test("a chat says how many of its subagents run and the last two accounts that it used before", async () => {
+  let feed!: (item: unknown) => void;
+  const shell = new Shell({
+    call: async () => ({ threads: [] }),
+    subscribe: (method: string, _input: unknown, listener: (item: unknown) => void) => {
+      if (method === ORCHESTRATION.subscribeShell) feed = listener;
+      return () => {};
+    },
+  } as unknown as T3Connection);
+  const now = DateTime.nowUnsafe();
+  const thread = (id: string, more = {}) => ({
+    id, projectId: "p1", title: id, status: "idle", modelSelection: { instanceId: "codex", model: "m" }, runtimeMode: "approval-required",
+    interactionMode: "default", branch: null, worktreePath: null, archivedAt: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null },
+    latestRunId: null, latestUserMessageAt: null, createdAt: now, updatedAt: now, ...more,
+  });
+  feed({ kind: "snapshot", snapshot: { projects: [], threads: [
+    thread("a", { runningSubagentCount: 2, providerInstanceHistory: ["pi", "opencode", "codex", "claudeAgent"] }),
+    thread("b", { runningSubagentCount: 0, providerInstanceHistory: ["codex"] }),
+    thread("old"),
+    // The user picked Codex again, and the last run was on Claude.
+    thread("back", { providerInstanceHistory: ["codex", "claudeAgent"], runtime: { providerInstanceId: "claudeAgent" } }),
+  ] } });
+  await shell.ready();
+  const facts = shell.summaries().map((chat) => [chat.id, chat.runningSubagents, chat.earlierAccounts]);
+  assert.deepEqual(facts, [
+    ["a", 2, ["opencode", "claudeAgent"]], ["b", undefined, undefined], ["old", undefined, undefined], ["back", undefined, ["claudeAgent"]],
+  ]);
+  assert.ok(!("runningSubagents" in shell.summaries()[1]!));
+  shell.close();
+});

@@ -24,6 +24,7 @@ import {
   Rows,
   Target,
   Terminal,
+  TreeStructure,
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -38,6 +39,7 @@ const ICONS: Record<ChatRowItem, Icon> = {
   place: HardDrives,
   time: Clock,
   terminals: Terminal,
+  subagents: TreeStructure,
   issues: Target,
   agent: Robot,
   pull: GitPullRequest,
@@ -56,6 +58,7 @@ export function ChatRowLayoutRow() {
     place: msg("settings.sidebar.row.place"),
     time: msg("settings.sidebar.row.time"),
     terminals: msg("settings.sidebar.row.terminals"),
+    subagents: msg("settings.sidebar.row.subagents"),
     issues: msg("settings.sidebar.row.issues"),
     agent: msg("settings.sidebar.row.agent"),
     pull: msg("settings.sidebar.row.pull"),

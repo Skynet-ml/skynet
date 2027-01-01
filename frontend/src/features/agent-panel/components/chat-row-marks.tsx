@@ -2,7 +2,7 @@ import { providerOfEngineAccount } from "@/features/local-runtime";
 import { runCliLabel } from "@/shared/lib/cli-providers";
 import { formatMsg } from "@/shared/lib/messages";
 import type { ChatRowValues } from "@/shared/ui/chat-row-details";
-import { Target, Terminal } from "@/shared/ui/icons";
+import { Target, Terminal, TreeStructure } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { pullMark, StateIcon } from "@/shared/ui/pull-state";
 
@@ -26,16 +26,28 @@ function Mark({ label, children }: { label: string; children: React.ReactNode })
 /** What the engine's list says about a chat, as marks for its row. A chat without a fact has no mark for it. */
 export function chatRowMarks({
   runningTerminals,
+  runningSubagents,
   issues,
   account,
+  earlierAccounts = [],
   pull,
-}: ConversationSummary): Pick<ChatRowValues, "terminals" | "issues" | "agent" | "pull"> {
+}: ConversationSummary): Pick<ChatRowValues, "terminals" | "subagents" | "issues" | "agent" | "pull"> {
   const provider = account && providerOfEngineAccount(account);
+  // Two accounts of one CLI have the same logo and name, so the row shows that CLI once.
+  const earlier = [...new Set(earlierAccounts.map(providerOfEngineAccount))].filter(
+    (each) => each !== provider,
+  );
   return {
     terminals: runningTerminals ? (
       <Mark label={formatMsg("sidebar.chats.terminals", { count: runningTerminals })}>
         <Terminal className="size-3.5 shrink-0" aria-hidden="true" />
         {runningTerminals > 1 && runningTerminals}
+      </Mark>
+    ) : null,
+    subagents: runningSubagents ? (
+      <Mark label={formatMsg("sidebar.chats.subagents", { count: runningSubagents })}>
+        <TreeStructure className="size-3.5 shrink-0" aria-hidden="true" />
+        {runningSubagents}
       </Mark>
     ) : null,
     issues: issues?.length ? (
@@ -53,7 +65,21 @@ export function chatRowMarks({
       </Mark>
     ) : null,
     agent: provider ? (
-      <Mark label={formatMsg("sidebar.chats.agent", { name: runCliLabel(provider) })}>
+      <Mark
+        label={
+          earlier.length
+            ? formatMsg("sidebar.chats.agent_before", {
+                name: runCliLabel(provider),
+                before: earlier.map(runCliLabel).join(", "),
+              })
+            : formatMsg("sidebar.chats.agent", { name: runCliLabel(provider) })
+        }
+      >
+        {earlier.map((each) => (
+          <span key={each} className="inline-flex shrink-0 opacity-40 grayscale">
+            <ProviderLogo slug={each} size={12} />
+          </span>
+        ))}
         <ProviderLogo slug={provider} size={14} />
       </Mark>
     ) : null,
