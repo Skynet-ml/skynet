@@ -1,11 +1,24 @@
 /** Send, steer and stop. */
+import { randomUUID } from "node:crypto";
 import { storeAttachments } from "./attachments.ts";
 import type { Context } from "./context.ts";
 import { iso } from "./engine-http.ts";
 import { newCommandId, origin, requirePermissionMode, toModelSelection } from "./ids.ts";
 import { hasPlanMode } from "./plan-mode.ts";
 import { createQueue } from "./queue.ts";
-import { id, ORCHESTRATION, WS_METHODS, type ServerProvider, type T3Projection, type T3ThreadShell } from "./t3.ts";
+import {
+  canDetachThreadProviderSession,
+  canResumeThread,
+  deriveResumableRunId,
+  deriveThreadRuntime,
+  id,
+  ORCHESTRATION,
+  workspacePreparationRetryRunIds,
+  WS_METHODS,
+  type ServerProvider,
+  type T3Projection,
+  type T3ThreadShell,
+} from "./t3.ts";
 import { LocalChatError, type StopState, type TurnsApi } from "./types.ts";
 
 export function createTurns(context: Context): TurnsApi {
@@ -17,8 +30,27 @@ export function createTurns(context: Context): TurnsApi {
     return [...shell.threads()].filter(({ lineage, archivedAt }) => lineage.sideChat === true && lineage.parentThreadId === chatId && archivedAt === null);
   }
 
+  const read = (chatId: string): Promise<T3Projection> => connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId) });
+
+  const queueHeld = ({ runs }: T3Projection): boolean => runs.some((run) => run.status === "queued" && run.queueHeld === true);
+
+  /** As T3's `stopThreadSession` (client-runtime `operations/commands.ts`). */
+  async function disconnect(chatId: string): Promise<void> {
+    const { providerSessions } = await connection.call(ORCHESTRATION.getThreadProjection, { threadId: id<never>(chatId), fields: ["providerSessions"] });
+    for (const session of providerSessions) {
+      await connection.command({
+        type: "provider-session.detach",
+        commandId: newCommandId(),
+        threadId: id(chatId),
+        providerSessionId: session.id,
+        reason: "client-requested",
+      });
+    }
+  }
+
   return {
     ...createQueue(context),
+    disconnect,
 
     async send(chatId, input) {
       await shell.ready();
@@ -135,6 +167,54 @@ export function createTurns(context: Context): TurnsApi {
       }
     },
     ...createForceStop(context),
+
+    async recovery(chatId) {
+      const projection = await read(chatId);
+      const turnId = deriveResumableRunId(projection, deriveThreadRuntime(projection));
+      const retryable = workspacePreparationRetryRunIds(projection.runs, projection.turnItems);
+      return {
+        resumable: turnId !== null && canResumeThread(projection, turnId, false),
+        retryTurnId: projection.runs.filter((run) => retryable.has(run.id)).toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id ?? null,
+        queueHeld: queueHeld(projection),
+        connected: canDetachThreadProviderSession(projection),
+      };
+    },
+
+    async resume(chatId) {
+      const projection = await read(chatId);
+      const turnId = deriveResumableRunId(projection, deriveThreadRuntime(projection));
+      if (turnId !== null) {
+        await connection.command({
+          type: "message.dispatch",
+          ...origin,
+          commandId: newCommandId(),
+          threadId: id(chatId),
+          messageId: id(randomUUID()),
+          manualContinuationOfRunId: turnId,
+          // T3 removes this text, and its own clients send it too.
+          text: "Continue where you left off.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        if (!queueHeld(projection)) return;
+      }
+      await connection.command({ type: "queue.resume", commandId: newCommandId(), threadId: id(chatId) });
+    },
+
+    async retrySetup(chatId, turnId) {
+      await connection.command({ type: "prepared-run.retry", commandId: newCommandId(), threadId: id(chatId), runId: id(turnId) });
+    },
+
+    async restartSession(chatId) {
+      await shell.ready();
+      const thread = shell.thread(chatId);
+      await disconnect(chatId);
+      await connection.call(WS_METHODS.serverRefreshProviders, {
+        instanceId: thread.modelSelection.instanceId,
+        cwd: thread.worktreePath ?? shell.folderPath(thread.projectId),
+        fresh: true,
+      });
+    },
   };
 }
 

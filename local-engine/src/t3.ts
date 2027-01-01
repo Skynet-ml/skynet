@@ -109,12 +109,15 @@ export { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgro
 export { nextTextGeneratorId } from "@t3tools/client-runtime/text-generators";
 export { draftOf, draftProblem, initialDraft, saveServerDraft, siblingServers, takenServerNames, type McpServerDraft, type McpServerFormMode } from "@t3tools/client-runtime/mcp-server-form";
 export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/tools-settings";
+export { isAgentMcpServerOff, isT3McpServer } from "@t3tools/shared/agentTools";
 export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 export { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
 export { usageSourceId, usageSourceKeyProblem, usageSourceName, usageSourceUrlProblem, usageSourceWithUrl } from "@t3tools/client-runtime/usage-sources";
 export { presentThreadShell, resolveThreadProviderStack } from "@t3tools/client-runtime/state/models";
-export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export { canDetachThreadProviderSession, resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+export { canResumeThread, deriveResumableRunId, deriveThreadRuntime } from "@t3tools/client-runtime/state/thread-execution";
+export { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 export {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,

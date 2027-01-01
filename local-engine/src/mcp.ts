@@ -9,7 +9,7 @@ import { inOrder } from "./in-order.ts";
 import { overrideOf } from "./project-settings.ts";
 import { projectFor } from "./project.ts";
 import {
-  WS_METHODS, canSetMcpStartup, draftOf, draftProblem, id, initialDraft, isAgentMcpServerInT3, saveServerDraft, siblingServers, suggestMcpServerName, takenServerNames,
+  WS_METHODS, canSetMcpStartup, draftOf, draftProblem, id, initialDraft, isAgentMcpServerInT3, isAgentMcpServerOff, isT3McpServer, saveServerDraft, siblingServers, suggestMcpServerName, takenServerNames,
   type McpServerDraft, type McpServerFormMode,
 } from "./t3.ts";
 import { LocalChatError, type ChatToolServer, type EngineMcpServer, type EngineMcpServerRef, type EngineMcpSetup, type McpApi, type McpSignInTarget, type ToolApproval, type Unsubscribe } from "./types.ts";
@@ -293,6 +293,20 @@ export function createMcp(context: Context): McpApi {
       const off = (await settings()).disabledAgentMcpServers;
       if (off.includes(name) === on) throw new LocalChatError("refused", "A rule of this computer sets the servers.");
       return off;
+    },
+    async signInChoice(name) {
+      const current = await settings();
+      if (isAgentMcpServerOff(current, name)) return "off";
+      // As T3's web `McpSignInAction`: a Codex setting splits a name at each dot, so such a server cannot be turned off.
+      if (!isT3McpServer(current, name) && !name.includes(".")) return "turn_off";
+      return current.dismissedMcpSignIns.includes(name) ? "dismissed" : "dismiss";
+    },
+    async dismissSignIn(name) {
+      if (!name.trim() || name.length > MAX_NAME || /\p{Cc}/u.test(name)) throw new LocalChatError("invalid", "The server name is not valid.");
+      const { dismissedMcpSignIns: dismissed } = await settings();
+      if (dismissed.includes(name)) return;
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { dismissedMcpSignIns: [...dismissed, name] } });
+      if (!(await settings()).dismissedMcpSignIns.includes(name)) throw new LocalChatError("refused", "A rule of this computer sets the servers.");
     },
     approvals: readApprovals,
     async revokeApprovals(approvals) {

@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { startFakeAccounts, type FakeAccounts } from "../fake/providers-setup.ts";
+import { T3Connection } from "../src/connection.ts";
 import type { Context } from "../src/context.ts";
 import { createMcp, serverName } from "../src/mcp.ts";
+import { Shell } from "../src/shell.ts";
+import { startSidecar } from "../src/sidecar.ts";
 import { LocalChatError } from "../src/types.ts";
+import { makeBaseDir, sidecarOptions } from "./harness.ts";
 
 const target = { chatId: "chat", providerThreadId: "session", server: "notes" };
 const refused = (t3Tag: string) => new LocalChatError("refused", "No.", { t3Tag });
@@ -167,6 +171,34 @@ test("the agents skip a server of a CLI's own file, unless a rule keeps it", asy
   assert.deepEqual(calls.find(([method]) => method === "server.updateSettings")?.[1], { patch: { setAgentMcpServerOff: { name: "slack", off: true } } });
   await assert.rejects(mcp.setAgentServer("slack", true), { code: "refused" });
   await assert.rejects(mcp.setAgentServer("a\nb", true), { code: "invalid" });
+});
+
+test("a failed sign-in can be silenced, and only a CLI's own server can be turned off", async () => {
+  const current = { ...engine, dismissedMcpSignIns: ["files"] };
+  const { mcp, calls } = mcpWith({ "server.getSettings": current });
+  const choices = await Promise.all(["slack", "github", "git.hub", "notes", "files"].map((name) => mcp.signInChoice(name)));
+  assert.deepEqual(choices, ["off", "turn_off", "dismiss", "dismiss", "dismissed"]);
+  await mcp.dismissSignIn("files");
+  assert.equal(calls.some(([method]) => method === "server.updateSettings"), false);
+  await assert.rejects(mcp.dismissSignIn("notes"), { code: "refused" });
+  assert.deepEqual(calls.find(([method]) => method === "server.updateSettings")?.[1], { patch: { dismissedMcpSignIns: ["files", "notes"] } });
+  await assert.rejects(mcp.dismissSignIn("a\nb"), { code: "invalid" });
+});
+
+test("T3 keeps a silenced sign-in", async () => {
+  const sidecar = await startSidecar(sidecarOptions(makeBaseDir()));
+  const connection = await T3Connection.connect({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
+  const shell = new Shell(connection);
+  try {
+    const mcp = createMcp({ connection, shell });
+    assert.equal(await mcp.signInChoice("git.hub"), "dismiss");
+    await mcp.dismissSignIn("git.hub");
+    assert.equal(await mcp.signInChoice("git.hub"), "dismissed");
+  } finally {
+    shell.close();
+    await connection.close();
+    await sidecar.stop();
+  }
 });
 
 const command = { type: "stdio", command: "npx", args: ["files server"], env: [{ name: "TOKEN", value: "", sensitive: true, valueRedacted: true }, { name: "MODE", value: "fast", sensitive: false }] };

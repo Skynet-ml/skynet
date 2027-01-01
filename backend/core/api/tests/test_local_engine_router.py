@@ -2147,6 +2147,8 @@ _NEW_SERVER = {"name": "docs", "folder": None, "isNew": True, "setup": _SETUP}
         ("mcp/foundServers", []),
         ("mcp/agentServersOff", []),
         ("mcp/setAgentServer", ["docs", False]),
+        ("mcp/signInChoice", ["my.docs"]),
+        ("mcp/dismissSignIn", ["my.docs"]),
         ("devices/agentAccess", []),
         ("devices/setAgentAccess", [{"on": True}]),
         ("providers/setColor", ["claudeAgent", "#1a2b3c"]),
@@ -2233,6 +2235,8 @@ async def test_the_switches_of_a_folder_are_read_only_for_a_picked_folder(
         ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "values": [{"name": "KEY", "value": "x"}]}}]),
         ("mcp/saveServer", [{**_NEW_SERVER, "setup": {**_SETUP, "client": {**_CLIENT, "more": 1}}}]),
         ("mcp/setAgentServer", ["docs", None]),
+        ("mcp/dismissSignIn", [""]),
+        ("mcp/signInChoice", [["docs"]]),
         ("devices/agentAccess", [1, 2]),
         ("devices/setAgentAccess", [{"on": None}]),
         ("devices/setAgentAccess", [{"on": True, "more": 1}]),
@@ -2306,6 +2310,9 @@ async def test_a_pairing_code_is_in_no_answer_and_no_log(
         ("turns", "resumeQueue", ["c1", "t1"]),
         ("turns", "forceStop", ["c1", "t1"]),
         ("turns", "forceStop", ["c1"]),
+        ("turns", "recovery", ["c1"]),
+        ("turns", "disconnect", ["c1"]),
+        ("turns", "restartSession", ["c1"]),
         ("threads", "nativeWork", ["c1"]),
         ("threads", "linkTitles", [["c1", "c2"]]),
         ("worktrees", "cancelSetup", ["c1"]),
@@ -2410,6 +2417,9 @@ async def test_a_repository_that_nobody_picked_needs_the_projects_own_workspace_
     [
         ("turns", "stopState", lambda _: [""]),
         ("turns", "forceStop", lambda _: ["c1", 5]),
+        ("turns", "resume", lambda _: ["c1", "t1"]),
+        ("turns", "retrySetup", lambda _: ["c1"]),
+        ("turns", "disconnect", lambda _: [""]),
         ("threads", "nativeWork", lambda _: []),
         ("threads", "moveToProject", lambda folder: ["", folder]),
         ("threads", "moveToFolder", lambda folder: ["", folder]),
@@ -2498,6 +2508,8 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     for path, args in (
         ("turns/resumeQueue", ["c1"]),
         ("turns/promoteQueued", ["c1", "t1"]),
+        ("turns/resume", ["c1"]),
+        ("turns/retrySetup", ["c1", "t1"]),
         ("guestLinks/send", ["c1", "m1"]),
         ("homeWidgets/ask", ["c1", "Hello"]),
         ("homeWidgets/refresh", ["w1", "c1", "Again"]),
@@ -2507,6 +2519,11 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
     assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+    for path, args in (("resume", ["c1"]), ("retrySetup", ["c1", "t1"])):
+        calls.clear()
+        own_modes.remember("c1", "approval-required", "full-access", "m1")
+        assert (await api.post(f"/v1/turns/{path}", json={"args": args})).is_success
+        assert calls == [("setPermissionMode", "c1", "approval-required", True), (path, *args)]
 
 
 async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(

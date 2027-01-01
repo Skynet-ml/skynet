@@ -73,6 +73,14 @@ export class PendingImports {
         await this.check(chatId);
         return turns.resumeQueue(chatId, turnId);
       },
+      resume: async (chatId) => {
+        await this.check(chatId);
+        return turns.resume(chatId);
+      },
+      retrySetup: async (chatId, turnId) => {
+        await this.check(chatId);
+        return turns.retrySetup(chatId, turnId);
+      },
       editQueued: async (chatId, turnId, text) => {
         await this.check(chatId);
         return turns.editQueued(chatId, turnId, text);
