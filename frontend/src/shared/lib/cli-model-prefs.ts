@@ -91,7 +91,7 @@ function listChange(before: readonly string[], after: readonly string[]): CliLis
 export async function saveCliModelPrefs(cli: string, change: Partial<CliModelPrefs>): Promise<void> {
   const before = known.get(cli) ?? NO_MODEL_PREFS;
   const values = Object.fromEntries(
-    (Object.keys(change) as (keyof CliModelPrefs)[]).map((key) => [
+    (Object.keys(change) as Array<keyof CliModelPrefs>).map((key) => [
       key,
       listChange(before[key] ?? [], change[key] ?? []),
     ]),
