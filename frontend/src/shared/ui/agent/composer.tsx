@@ -23,6 +23,7 @@ import { commandOf, hasKeyRules, pressesCommand, type KeyCommand } from "@/share
 import { msg } from "@/shared/lib/messages";
 import { takeSecrets, type PastedSecret } from "@/shared/lib/pasted-secrets";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { sliderStops, stepEffort } from "@/shared/lib/effort-slider";
 import { effortLabel } from "@/shared/lib/model-efforts";
 
@@ -137,6 +138,8 @@ import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 const NO_SKILLS: readonly SkillMention[] = [];
 const NO_MODELS: readonly ModelMention[] = [];
 const NO_TAGS: readonly ModelTag[] = [];
+type SendThen = "background" | "new" | "next";
+
 /** The part of a draft that the editor shows; the rest are cards. */
 const typedPart = (draft: string) => splitPastes(draft).text;
 /** The text after a command's name. */
@@ -600,6 +603,9 @@ export function Composer({
   const takeDraft = React.useRef<string | null>(null);
   // The recording that a pending Send waits for.
   const [takeFile, setTakeFile] = React.useState<"none" | "uploading" | "ready">("none");
+  // A pasted picture that the app still reads. A Send waits for it, so the picture goes with its message.
+  const [pastedImage, setPastedImage] = React.useState<"reading" | { file: File | null; chat: typeof chatKey } | null>(null);
+  const sendAfterImage = React.useRef<{ then?: SendThen } | null>(null);
   const dropTakeSend = () => {
     sendAfterTake.current = false;
     takeDraft.current = null;
@@ -929,6 +935,7 @@ export function Composer({
   const leaveChat = React.useEffectEvent((updateLeft: typeof updateDraft) => {
     // The pending send of a take that ends after a chat change must not send in the other chat.
     dropTakeSend();
+    sendAfterImage.current = null;
     if (recording) dictation.finish();
     // The microphone is not on yet, so all the words come in this chat.
     else if (dictation.starting) {
@@ -1003,6 +1010,13 @@ export function Composer({
         if (picking) setPicking(null);
         setPastes([...draft.pastes, found.rest], picking ? "" : draft.text);
       } else if (found.rest) view.pasteText(found.rest);
+      return true;
+    }
+    const image = wslImageOf(e.clipboardData);
+    if (image) {
+      e.preventDefault();
+      setPastedImage("reading");
+      void image.then((file) => setPastedImage({ file, chat: chatKey }));
       return true;
     }
     // Office apps put a picture of the copied cells beside the text; only a
@@ -1228,8 +1242,12 @@ export function Composer({
     if (go) onSubmitAndGo?.(go, true);
   };
 
-  const handleSubmit = (e: { preventDefault: () => void }, then?: "background" | "new" | "next") => {
+  const handleSubmit = (e: { preventDefault: () => void }, then?: SendThen) => {
     e.preventDefault();
+    if (pastedImage) {
+      sendAfterImage.current = { then };
+      return;
+    }
     // Send during a take ends it and sends once its words are in the draft, so no word is lost.
     if (dictating) {
       if (disabled || !sendsTake) return;
@@ -1265,6 +1283,19 @@ export function Composer({
     prefixDraft.current = null;
     if (waiting !== null && waiting === value) submitPrefixed();
   }, [value]);
+
+  const takePastedImage = React.useEffectEvent((image: { file: File | null; chat: typeof chatKey }) => {
+    if (image.file && image.chat === chatKey) attachFiles([image.file]);
+    setPastedImage(null);
+  });
+  const submitAfterImage = React.useEffectEvent((then?: SendThen) => handleSubmit({ preventDefault() {} }, then));
+  React.useEffect(() => {
+    if (pastedImage === "reading") return;
+    if (pastedImage) return takePastedImage(pastedImage);
+    const waiting = sendAfterImage.current;
+    sendAfterImage.current = null;
+    if (waiting) submitAfterImage(waiting.then);
+  }, [pastedImage]);
 
   const submitAfterTake = React.useEffectEvent(() => handleSubmit({ preventDefault() {} }));
   React.useEffect(() => {

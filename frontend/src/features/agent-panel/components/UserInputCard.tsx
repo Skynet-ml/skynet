@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { DraftAttachments } from "@/shared/ui/agent/file-tiles";
 import { TileRow } from "@/shared/ui/agent/media-attachments";
 import { MultiSelectHint } from "@/shared/ui/agent/question-choices";
@@ -199,6 +200,13 @@ export function UserInputCard({
       aria-label={msg("agent.input.title")}
       onPaste={(event) => {
         // Pasted text belongs to the composer.
+        const image = attach && wslImageOf(event.clipboardData);
+        if (image) {
+          event.preventDefault();
+          cancelAdvance();
+          void image.then((file) => file && attach([file]));
+          return;
+        }
         const pasted = [...event.clipboardData.files];
         if (!attach || !pasted.length || event.clipboardData.getData("text/plain")) return;
         event.preventDefault();

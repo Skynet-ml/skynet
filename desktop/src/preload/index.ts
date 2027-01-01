@@ -118,6 +118,10 @@ if (window.location.protocol === "file:") {
       ...(popOutChat === null && {
         setBadgeCount: (count: number): Promise<void> => ipcRenderer.invoke("badge:set", count),
       }),
+      // The Linux app inside WSL: a picture on the clipboard of Windows never comes with the paste itself.
+      ...(process.platform === "linux" && (process.env["WSL_DISTRO_NAME"] || process.env["WSL_INTEROP"]) && {
+        takeWslImagePaste: (): Promise<Uint8Array | null> => ipcRenderer.invoke("clipboard:wsl-image"),
+      }),
       // It only names the path. The folder still needs a pick before an agent or an action may use it.
       pathForFile: (file: File): string | null => webUtils.getPathForFile(file) || null,
       onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {

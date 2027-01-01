@@ -6,6 +6,7 @@ import { isPreparing, sendableFiles, useWindowFiles, type WindowFile } from "@/f
 import { EngineError, engineCall } from "@/features/local-engine";
 import type { LinkedFile, MovedChatState } from "@/features/local-engine/types";
 import { msg } from "@/shared/lib/messages";
+import { wslImageOf } from "@/shared/lib/wsl-image-paste";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { DraftAttachments } from "@/shared/ui/agent/file-tiles";
 import { Plus } from "@/shared/ui/icons";
@@ -137,6 +138,12 @@ export function ThereComposer({ chatId, name, state }: { chatId: string; name: s
           readOnly={sending}
           onChange={(event) => setText(event.target.value)}
           onPaste={(event) => {
+            const image = sending ? null : wslImageOf(event.clipboardData);
+            if (image) {
+              event.preventDefault();
+              void image.then((file) => file && add([file]));
+              return;
+            }
             const pasted = [...event.clipboardData.files];
             if (sending || pasted.length === 0) return;
             event.preventDefault();

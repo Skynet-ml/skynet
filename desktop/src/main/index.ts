@@ -77,6 +77,7 @@ import {
   startUpdater,
 } from "./updater";
 import { canInstall } from "./update-state";
+import { takeWslImagePaste, trackWslImagePaste } from "./wsl-image-paste";
 import { closeAbout, readBuildInfo, showAbout } from "./about";
 
 // Before the first use of the data folder and of the single-instance lock: both follow the app name.
@@ -1037,6 +1038,7 @@ function setupAppPage(w: BrowserWindow, load: (url: string) => Promise<void>): v
     return { action: "deny" };
   });
   w.webContents.on("will-navigate", (event, url) => guardNavigation(event, url, load));
+  if (isLinux()) trackWslImagePaste(w.webContents);
   // Frames (for example the sandboxed iframe of model-written HTML) keep their own redirects.
   w.webContents.on("will-redirect", (event) => {
     if (event.isMainFrame) guardNavigation(event, event.url, load);
@@ -1236,6 +1238,7 @@ handleUpdateIpc(ipcMain, fromAppPage);
 onUpdateChange((update) => {
   if (showsWebApp()) win?.webContents.send("updates:state", update);
 });
+ipcMain.handle("clipboard:wsl-image", (event) => (fromAppPage(event) ? takeWslImagePaste(event.sender) : null));
 ipcMain.handle("help:details", (event) =>
   fromAppPage(event)
     ? helpDetails({
