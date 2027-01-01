@@ -7838,6 +7838,7 @@
   "t3_connect.signed_in_hint": "Nothing about your chats is sent until you turn something on below.",
   "t3_connect.sign_out": "Sign out",
   "t3_connect.sign_out_hint": "The link of this computer stays when you sign out. To end it, turn everything off below first.",
+  "t3_connect.sign_out_links": "Links to other computers stay when you sign out. Remove them under “Computer links”.",
   "t3_connect.turn_on": "Turn on",
   "t3_connect.turn_off": "Turn off",
   "t3_connect.tunnel": "Public address",

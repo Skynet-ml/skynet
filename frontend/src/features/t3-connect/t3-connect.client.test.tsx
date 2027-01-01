@@ -245,6 +245,14 @@ void test("the sign-in names the host that gets the account, shows the code and 
   assert.deepEqual(called("connect/cancelSignIn"), [[]]);
 });
 
+void test("the sign-out says that links to other computers stay, with and without a link of this computer", async () => {
+  await show(SIGNED_IN);
+  assert.ok(text().includes("Links to other computers stay when you sign out."));
+  await send("connect/watch", { ...SIGNED_IN, link: LINK });
+  assert.ok(text().includes("The link of this computer stays when you sign out."));
+  assert.ok(text().includes("Links to other computers stay when you sign out."));
+});
+
 void test("on asks first and says what goes where, and only then changes", async () => {
   await show(SIGNED_IN);
   await flip("Notices on your phone");

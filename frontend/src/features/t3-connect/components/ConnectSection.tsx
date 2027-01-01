@@ -116,7 +116,7 @@ function SignIn({ state, connect, blocked }: { state: ConnectState; connect: Con
       label={signedIn ? (signIn.account ?? msg("t3_connect.signed_in")) : msg("t3_connect.account")}
       description={
         signedIn
-          ? msg(state.link ? "t3_connect.sign_out_hint" : "t3_connect.signed_in_hint")
+          ? `${msg(state.link ? "t3_connect.sign_out_hint" : "t3_connect.signed_in_hint")} ${msg("t3_connect.sign_out_links")}`
           : msg("t3_connect.sign_in_hint", { host: state.signInHost ?? "" })
       }
     >

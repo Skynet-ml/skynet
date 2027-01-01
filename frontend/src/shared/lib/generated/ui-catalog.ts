@@ -9238,6 +9238,7 @@ export type MessageKey =
   | "t3_connect.sign_in_hint"
   | "t3_connect.sign_out"
   | "t3_connect.sign_out_hint"
+  | "t3_connect.sign_out_links"
   | "t3_connect.signed_in"
   | "t3_connect.signed_in_hint"
   | "t3_connect.title"
