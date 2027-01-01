@@ -141,18 +141,18 @@ test("the list holds each chat once, in one order, and the engine gives title, p
   assert.equal(world.calls.filter((call) => call.path === "/local/cli-sessions/links").length, 1);
 });
 
-test("a chat keeps its issues, account and running terminals from the engine, and an older engine has none", async () => {
+test("a chat keeps its issues, accounts, running terminals and subagents from the engine, and an older engine has none", async () => {
   listAnswers([row("web")]);
   const issues = [{ key: "ENG-7", title: "Slow start" }];
-  world.push([chat("old"), chat("facts", { issues, runningTerminals: 2, model: { account: "codex", model: "m" } })]);
+  world.push([chat("old"), chat("facts", { issues, runningTerminals: 2, runningSubagents: 3, earlierAccounts: ["claudeAgent"], model: { account: "codex", model: "m" } })]);
   const list = await api.listConversations();
   const facts = (id: string) => {
     const found = list?.find((each) => each.id === id);
-    return [found?.issues, found?.runningTerminals, found?.account];
+    return [found?.issues, found?.runningTerminals, found?.account, found?.runningSubagents, found?.earlierAccounts];
   };
-  assert.deepEqual(facts("facts"), [issues, 2, "codex"]);
-  assert.deepEqual(facts("old"), [undefined, undefined, undefined]);
-  assert.deepEqual(facts("web"), [undefined, undefined, undefined]);
+  assert.deepEqual(facts("facts"), [issues, 2, "codex", 3, ["claudeAgent"]]);
+  assert.deepEqual(facts("old"), [undefined, undefined, undefined, undefined, undefined]);
+  assert.deepEqual(facts("web"), [undefined, undefined, undefined, undefined, undefined]);
 });
 
 test("a later page gets no chats of the first page, and the same engine list asks for no new read", async () => {
@@ -375,7 +375,7 @@ test("a fork of an old chat copies its saved messages under the same id, and lea
 
 test("a chat that ran when the engine went off or failed does not run for ever in the list", async () => {
   listAnswers([]);
-  world.push([chat("run", { status: "running", runningTerminals: 1 }), chat("ask", { needsAnswer: true })]);
+  world.push([chat("run", { status: "running", runningTerminals: 1, runningSubagents: 1 }), chat("ask", { needsAnswer: true })]);
   const activity = async () => (await api.listConversations())?.map((each) => [each.id, each.activity]).sort();
   assert.deepEqual(await activity(), [["ask", "waiting"], ["run", "working"]]);
   const before = world.events;
@@ -383,7 +383,8 @@ test("a chat that ran when the engine went off or failed does not run for ever i
   world.end();
   assert.equal(world.events, before + 1);
   assert.deepEqual(await activity(), [["ask", "idle"], ["run", "idle"]]);
-  assert.equal((await api.listConversations())?.find((each) => each.id === "run")?.runningTerminals, undefined);
+  const ended = (await api.listConversations())?.find((each) => each.id === "run");
+  assert.deepEqual([ended?.runningTerminals, ended?.runningSubagents], [undefined, undefined]);
   world.push([chat("run", { status: "running" }), chat("ask", { needsAnswer: true })]);
   assert.equal(world.events, before + 2);
   assert.deepEqual(await activity(), [["ask", "waiting"], ["run", "working"]]);

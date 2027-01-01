@@ -212,6 +212,42 @@ void test("the terminals, issues, agent and pull request of a chat stand where t
   }
 });
 
+void test("a chat row counts the running subagents and shows the earlier agents in gray, the oldest first", async () => {
+  const { container, root, show } = await mount();
+  const marks = () =>
+    [...container.querySelectorAll("li")[0]!.querySelectorAll('button[class*=pe-9] [role="img"]')];
+  const names = () => marks().map((mark) => mark.getAttribute("aria-label"));
+  const gray = () => marks().at(-1)!.querySelectorAll(".grayscale").length;
+  const row = { ...ROWS[0]!, account: "claudeAgent" };
+  try {
+    await React.act(async () =>
+      setDevicePrefs({ chatRowLayout: "pull:hidden,subagents:below,agent:below" }),
+    );
+    await show([
+      { ...row, runningSubagents: 1, earlierAccounts: ["opencode", "codex"] },
+    ] as never);
+    assert.deepEqual(names(), ["1 subagent runs", "Agent: Claude Code. Before: OpenCode, Codex"]);
+    assert.equal(marks()[0]!.textContent, "1");
+    assert.equal(gray(), 2);
+    assert.equal(marks()[1]!.lastElementChild!.classList.contains("grayscale"), false);
+    await show([
+      { ...row, runningSubagents: 3, earlierAccounts: ["codex", "claudeAgent-work"] },
+    ] as never);
+    assert.deepEqual(names(), ["3 subagents run", "Agent: Claude Code. Before: Codex"]);
+    assert.equal(gray(), 1, "another account of the same CLI adds no logo");
+    await show([row] as never);
+    assert.deepEqual(names(), ["Agent: Claude Code"]);
+    assert.equal(gray(), 0);
+    await React.act(async () => setDevicePrefs({ chatRowLayout: "" }));
+    await show([{ ...row, runningSubagents: 3, earlierAccounts: ["codex"] }] as never);
+    assert.deepEqual(names(), [], "both are off until the user or a theme shows them");
+  } finally {
+    setDevicePrefs({ chatRowLayout: "" });
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 void test("a live mark holds the row's end and gives way to the menu on hover; on touch it leads the title", async () => {
   const { container, root } = await mount(new Set([ROWS[0]!.id]));
   const row = container.querySelectorAll("li")[0]!;

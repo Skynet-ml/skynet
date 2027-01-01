@@ -301,7 +301,7 @@ void test("T3's lines become Skynet's row, and the pin keeps its place", () => {
       bottom: ["environment:wide", "issues", "pullRequest", "subagents"],
       hidden: ["projectIcon", "agents"],
     }),
-    "time:beside,branch:below,terminals:below,project:below,place:below,issues:below,pull:below,agent:hidden,pin:beside",
+    "time:beside,branch:below,terminals:below,project:below,place:below,issues:below,pull:below,subagents:below,agent:hidden,pin:beside",
   );
   assert.equal(chatRowLayoutOf({}), "", "the standard row");
 });

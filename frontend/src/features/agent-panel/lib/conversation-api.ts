@@ -90,8 +90,12 @@ export interface ConversationSummary {
   issues?: readonly ChatIssue[];
   /** How many terminals of an engine chat run a program now; absent when none do. */
   runningTerminals?: number;
+  /** How many subagents of an engine chat run now; absent when none do. */
+  runningSubagents?: number;
   /** The engine's account that an engine chat runs on; absent on other chats. */
   account?: string;
+  /** The accounts that an engine chat ran on before, the oldest first; absent when there are none. */
+  earlierAccounts?: readonly string[];
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
   /** How many commands and CLI tasks still run after their tool call; absent when none do. */

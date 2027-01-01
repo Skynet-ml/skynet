@@ -23,6 +23,7 @@ void test("a stored layout keeps its order and drops what it does not know", () 
       "branch:hidden",
       "place:hidden",
       "terminals:hidden",
+      "subagents:hidden",
       "issues:hidden",
       "agent:hidden",
       "pull:beside",

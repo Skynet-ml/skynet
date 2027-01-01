@@ -1,5 +1,5 @@
 /** Small translations that several feature files need. */
-import { DateTime, effectiveSnoozed, id, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
+import { DateTime, effectiveSnoozed, id, presentThreadShell, resolveThreadCurrentPullRequestLink, resolveThreadProviderStack, resolveThreadPullRequestBadge, type T3ThreadShell } from "./t3.ts";
 import { LocalChatError, type ChatPull, type ChatStatus, type ChatSummary, type ModelChoice, type PermissionMode } from "./types.ts";
 
 const PERMISSION_MODES: ReadonlySet<string> = new Set(["approval-required", "auto-accept-edits", "auto", "full-access"]);
@@ -75,7 +75,14 @@ function toPull(links: NonNullable<T3ThreadShell["pullRequests"]>): ChatPull | n
   };
 }
 
+/** The accounts that T3's row shows before the chat's own. `runtime` is null because `model` names the chat's choice, not what runs. */
+function earlierAccounts(thread: T3ThreadShell): string[] {
+  const { providerInstanceHistory = [], modelSelection } = thread;
+  return resolveThreadProviderStack({ providerInstanceHistory, modelSelection, runtime: null }).slice(0, -1);
+}
+
 export function toSummary(thread: T3ThreadShell, folder: string, noProject = false, runningTerminals = 0): ChatSummary {
+  const earlier = earlierAccounts(thread);
   return {
     id: thread.id,
     folder,
@@ -90,6 +97,8 @@ export function toSummary(thread: T3ThreadShell, folder: string, noProject = fal
     pull: toPull(thread.pullRequests ?? []),
     ...(thread.issues?.length ? { issues: thread.issues.map(({ displayKey, title }) => ({ key: displayKey, title })) } : {}),
     ...(runningTerminals ? { runningTerminals } : {}),
+    ...(thread.runningSubagentCount ? { runningSubagents: thread.runningSubagentCount } : {}),
+    ...(earlier.length ? { earlierAccounts: earlier } : {}),
     archived: thread.archivedAt !== null,
     pinned: (thread.pinnedAt ?? null) !== null,
     done: thread.settledOverride === "settled",

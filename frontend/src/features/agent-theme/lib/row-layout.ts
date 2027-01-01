@@ -6,7 +6,7 @@ import {
   type ChatRowPlace,
 } from "@/shared/lib/chat-row-layout";
 
-/** T3's items that Skynet's chat row has too. T3's `subagents` and `spacer` have no place on the row. */
+/** T3's items that Skynet's chat row has too. T3's `spacer` has no place on the row. */
 const ITEMS: Readonly<Record<string, ChatRowItem>> = {
   projectName: "project",
   projectIcon: "project",
@@ -14,6 +14,7 @@ const ITEMS: Readonly<Record<string, ChatRowItem>> = {
   environment: "place",
   time: "time",
   terminals: "terminals",
+  subagents: "subagents",
   pullRequest: "pull",
   issues: "issues",
   agents: "agent",
