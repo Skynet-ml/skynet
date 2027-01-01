@@ -127,7 +127,8 @@ void test("a kept watch opens again when only the watch saw that the engine was 
     await new Promise<void>((resolve) => (stop = keepEngineWatch("test", "watch", [], () => {}, () => resolve())));
     assert.equal(opens(), 1);
     assert.equal(await engineReady(), true);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The poll tells the watch after its first wait of two seconds.
+    await new Promise((resolve) => setTimeout(resolve, 2_200));
     assert.equal(opens(), 2, reason);
     stop();
   }

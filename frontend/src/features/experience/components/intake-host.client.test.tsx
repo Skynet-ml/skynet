@@ -109,7 +109,7 @@ const project = {
 };
 
 /** Mount the setup of a new account at its "projects" stop, with the chat engine in the given state. */
-async function mount(state: "ready" | "off") {
+async function mount(state: "ready" | "off", fails = false) {
   localStorage.clear();
   writeIntakeDraft({ ...emptyDraft(), answered: ["language"], stop: "projects" });
   const asked: string[] = [];
@@ -118,6 +118,7 @@ async function mount(state: "ready" | "off") {
     asked.push(pathname);
     if (pathname.endsWith("/account/experience"))
       return Response.json({ level: null, intake_completed: false, intake: null });
+    if (pathname.endsWith("/local/engine/status") && fails) return new Response(null, { status: 502 });
     if (pathname.endsWith("/local/engine/status")) return Response.json({ state, message: null });
     if (pathname.endsWith("/v1/import/scan")) return Response.json({ result: [project] });
     throw new TypeError("offline");
@@ -155,6 +156,7 @@ async function mount(state: "ready" | "off") {
   await React.act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
   return {
     asked,
+    answer: () => void (fails = false),
     text: () => document.body.textContent ?? "",
     boxes: () => [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')],
     unmount: async () => {
@@ -179,5 +181,16 @@ void test("without the chat engine the setup has no projects stop", async () => 
   assert.equal(view.boxes().length, 0);
   const stop = readIntakeDraft()?.stop;
   assert.ok(stop && stop !== "projects", "the setup shows another stop");
+  await view.unmount();
+});
+
+void test("a failed read of the engine state is asked again", async () => {
+  // The page knows an engine that runs before the read fails.
+  await (await mount("ready")).unmount();
+  const view = await mount("off", true);
+  assert.ok(view.text().includes(msg("experience.setup.projects.title")));
+  view.answer();
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 2_200)));
+  assert.ok(!view.text().includes(msg("experience.setup.projects.title")));
   await view.unmount();
 });

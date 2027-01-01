@@ -12,7 +12,7 @@ import {
   saveActionKeys,
   useBindings,
 } from "@/features/keybindings";
-import { engineStatus } from "@/features/local-engine";
+import { useEngineOn } from "@/features/devices";
 import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { openAddress } from "@/shared/lib/in-app-links";
 import { actionsOf, isActionCommand, isKeyCommand, keyLabels, sameKeys } from "@/shared/lib/key-rules";
@@ -135,20 +135,11 @@ function EditDialog({
   const bindings = useBindings();
   const [keys, setKeys] = React.useState<string | null>(null);
   // Only the chat engine can stop a terminal when the chat is done.
-  const [canStop, setCanStop] = React.useState(false);
+  const canStop = useEngineOn();
   const [removing, setRemoving] = React.useState<ProjectAction | null>(null);
   const [removeEverywhere, setRemoveEverywhere] = React.useState(false);
   const [resetting, setResetting] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
-
-  React.useEffect(() => {
-    let gone = false;
-    engineStatus().then(
-      ({ state }) => !gone && setCanStop(state !== "off"),
-      () => undefined,
-    );
-    return () => void (gone = true);
-  }, []);
 
   const set = (change: Partial<ActionFields>) => setFields((now) => ({ ...now, ...change }));
   const fill = (action: ProjectAction | null) => {

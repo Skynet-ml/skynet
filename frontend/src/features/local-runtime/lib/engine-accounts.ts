@@ -2,9 +2,9 @@
  * The accounts of the local chat engine. Skynet's account list stays the list that the user edits:
  * `syncEngineAccounts` gives it to the engine, which reads each sign-in from the account's own folder.
  */
-import { engineCall, engineStatus } from "@/features/local-engine";
+import { engineCall, type EngineStatus, engineStatus } from "@/features/local-engine";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
-import { noteEngineState } from "@/shared/lib/providers-changed";
+import { engineNewsWaits, noteEngineDown, tellEngineRuns } from "@/shared/lib/providers-changed";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { FIRST_ACCOUNT, onEngineUpdate } from "./cli-accounts";
 import { ANTIGRAVITY } from "./local-models";
@@ -74,29 +74,30 @@ const START_POLL_MS = 2_000;
 const MOST_FAILED_READS = 45;
 let polling = false;
 
-// The newest answer. A failed read is no answer, so it stays.
-let runs = false;
-let runsFrom = 0;
+// The newest answer. A failed read is no answer, so it stays. Null before the first answer.
+type EngineState = EngineStatus["state"];
+let known: EngineState | null = null;
+let knownFrom = 0;
 let reads = 0;
 const watchers = new Set<() => void>();
 
-export const engineRuns = () => runs;
-export function watchEngineRuns(tell: () => void): () => void {
+export const engineState = () => known;
+export function watchEngineState(tell: () => void): () => void {
   watchers.add(tell);
   return () => void watchers.delete(tell);
 }
 
 /** The engine's state, or null when the read fails. */
-async function readState() {
+async function readState(): Promise<EngineState | null> {
   const turn = ++reads;
   const state = (await engineStatus().catch(() => null))?.state ?? null;
-  if (state && turn > runsFrom) {
-    runsFrom = turn;
-    runs = state === "ready";
+  if (state && turn > knownFrom) {
+    knownFrom = turn;
+    known = state;
     for (const tell of watchers) tell();
   }
   // A caller without an answer shows no engine, so the next "ready" must reach it too.
-  noteEngineState(state ?? "unknown");
+  if (state !== "ready") noteEngineDown();
   return state;
 }
 
@@ -110,6 +111,7 @@ async function pollState(): Promise<void> {
       // The wait comes first, so reads that fail after each "ready" cannot make a fast loop.
       await new Promise((resolve) => window.setTimeout(resolve, START_POLL_MS));
       const state = await readState();
+      if (state === "ready") tellEngineRuns();
       if (state && state !== "starting") return;
       failed = state ? 0 : failed + 1;
     }
@@ -119,13 +121,16 @@ async function pollState(): Promise<void> {
   }
 }
 
-/** Whether the engine answers now. */
-export async function engineReady(): Promise<boolean> {
-  if (!isLocalMode()) return false;
+/** The engine's state now; null on the web version and when the read fails. The poll then goes on until it is known. */
+export async function readEngineState(): Promise<EngineState | null> {
+  if (!isLocalMode()) return null;
   const state = await readState();
-  if (!state || state === "starting") void pollState();
-  return state === "ready";
+  if (!state || state === "starting" || (state === "ready" && engineNewsWaits())) void pollState();
+  return state;
 }
+
+/** Whether the engine answers now. */
+export const engineReady = async (): Promise<boolean> => (await readEngineState()) === "ready";
 
 // The last list, for the colors in the model menu.
 let lastAccounts: readonly EngineAccountInfo[] = [];

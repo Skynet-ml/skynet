@@ -1,8 +1,8 @@
 /** The desktop app's screen capture, and the one copy of its settings that the composer and Settings share. */
 import { useSyncExternalStore } from "react";
 
-import { engineStatus } from "@/features/local-engine";
 import type { SnapShotSource } from "@/features/local-engine/types";
+import { PROVIDERS_CHANGED_EVENT, readEngineState } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { SnapSettings, SnapSource, SnapTarget } from "./types";
 
@@ -64,11 +64,13 @@ async function loadSnapState(): Promise<void> {
   const bridge = captureBridge();
   if (!bridge) return publish(null);
   try {
-    const engine = await engineStatus();
+    const engine = await readEngineState();
+    // The feature stays as it was: hidden before the first answer. The event brings the next read.
+    if (!engine) return;
     // Asked last, so that a slow engine answer cannot bring old settings back.
-    publish(engine.state === "off" ? null : await bridge.state());
+    publish(engine === "off" ? null : await bridge.state());
   } catch {
-    // The feature stays as it was: hidden before the first answer.
+    // The app did not answer: the feature stays as it was.
   }
 }
 
@@ -76,12 +78,17 @@ const refresh = () => void loadSnapState();
 
 function subscribe(listener: () => void): () => void {
   // The permission changes in System Settings, so each return to the app reads it again.
-  if (listeners.size === 0) window.addEventListener("focus", refresh);
+  if (listeners.size === 0) {
+    window.addEventListener("focus", refresh);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, refresh);
+  }
   listeners.add(listener);
   refresh();
   return () => {
     listeners.delete(listener);
-    if (listeners.size === 0) window.removeEventListener("focus", refresh);
+    if (listeners.size > 0) return;
+    window.removeEventListener("focus", refresh);
+    window.removeEventListener(PROVIDERS_CHANGED_EVENT, refresh);
   };
 }
 

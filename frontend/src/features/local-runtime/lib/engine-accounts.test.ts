@@ -21,23 +21,6 @@ registerHooks({
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 const { engineReady } = await import("./engine-accounts.ts");
 
-test("an engine that was off or failed and runs again tells it one time", async () => {
-  let told = 0;
-  page.addEventListener("skynet:host-cli-providers-changed", () => void (told += 1));
-  assert.equal(await engineReady(), true);
-  assert.equal(told, 0, "an engine that always ran is no news");
-  for (const down of ["off", "failed"]) {
-    told = 0;
-    world.state = down;
-    assert.equal(await engineReady(), false);
-    assert.equal(told, 0);
-    world.state = "ready";
-    await Promise.all([engineReady(), engineReady()]);
-    assert.equal(await engineReady(), true);
-    assert.equal(told, 1);
-  }
-});
-
 /** Lets the poll of a starting engine ask `times` more. */
 async function poll(times: number) {
   for (let i = 0; i < times; i += 1) {
@@ -46,6 +29,61 @@ async function poll(times: number) {
   }
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+test("an engine that was off or failed and runs again tells it one time, and only through the poll", async () => {
+  let told = 0;
+  page.addEventListener("skynet:host-cli-providers-changed", () => void (told += 1));
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    assert.equal(await engineReady(), true);
+    await poll(2);
+    assert.equal(told, 0, "an engine that always ran is no news");
+    for (const down of ["off", "failed"]) {
+      told = 0;
+      world.state = down;
+      assert.equal(await engineReady(), false);
+      const { reads } = world;
+      await poll(2);
+      assert.equal(world.reads, reads, "no poll while the engine is down");
+      world.state = "ready";
+      await Promise.all([engineReady(), engineReady()]);
+      assert.equal(await engineReady(), true);
+      assert.equal(told, 0, "the answer of a list is no event");
+      await poll(3);
+      assert.equal(told, 1);
+    }
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("lists that read again at each event, with reads that fail again and again, make no fast loop", async () => {
+  let told = 0;
+  const lists = () => {
+    told += 1;
+    // One read of each burst fails.
+    world.fails = told < 50;
+    void engineReady();
+    world.fails = false;
+    for (let i = 0; i < 11; i += 1) void engineReady();
+  };
+  mock.timers.enable({ apis: ["setTimeout"] });
+  page.addEventListener("skynet:host-cli-providers-changed", lists);
+  try {
+    world.fails = true;
+    void engineReady();
+    world.fails = false;
+    await engineReady();
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(told, 0, "no event before the poll");
+    await poll(3);
+    assert.equal(told, 3, "at most one event for each wait of the poll");
+  } finally {
+    page.removeEventListener("skynet:host-cli-providers-changed", lists);
+    await poll(2);
+    mock.timers.reset();
+  }
+});
 
 test("a failed read does not end the wait for an engine that starts, but a lost backend does", async () => {
   let told = 0;

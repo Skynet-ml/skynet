@@ -64,9 +64,11 @@ const env = { apiUrl: "https://api.example.test", localMode: true };
 (dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = env;
 
 let engine = "ready";
+let statusFails = false;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   const path = new URL(String(input)).pathname;
   if (!path.endsWith("/status")) throw new Error(`unexpected request ${path}`);
+  if (statusFails) return new Response(null, { status: 502 });
   return Response.json({ state: engine, message: null });
 }) as typeof fetch;
 
@@ -153,6 +155,7 @@ toast.error = ((text: unknown) => errors.push(text)) as unknown as typeof toast.
 afterEach(async () => {
   while (roots.length) await roots.pop()!();
   engine = "ready";
+  statusFails = false;
   env.localMode = true;
   errors = [];
   delete (dom.window as unknown as { skynetDesktop?: unknown }).skynetDesktop;
@@ -314,6 +317,20 @@ void test("the web, a hosted chat, an old desktop app and an engine that is off 
   env.localMode = true;
   await gone(<Chat onPicture={undefined} />, "hosted chat");
   assert.deepEqual(app.calls.filter((call) => (call as unknown[])[1] === true), []);
+});
+
+void test("the capture comes back after a failed read of the engine state", async () => {
+  desktop();
+  // The page knows an engine that is off before the read fails.
+  engine = "off";
+  await (await mount(<CaptureRows />), roots.pop()!)();
+  statusFails = true;
+  const tab = await mount(<CaptureRows />);
+  assert.equal(tab.querySelector('[role="switch"]'), null);
+  statusFails = false;
+  engine = "ready";
+  await React.act(() => new Promise<void>((resolve) => setTimeout(resolve, 2_200)));
+  assert.ok(tab.querySelector('[role="switch"]'));
 });
 
 void test("Settings saves a change, and says when the keys do not work", async () => {

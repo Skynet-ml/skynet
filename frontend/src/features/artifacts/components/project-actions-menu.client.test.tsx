@@ -35,6 +35,7 @@ Object.assign(globalThis, {
   matchMedia: (dom.window as unknown as { matchMedia: unknown }).matchMedia,
   HTMLElement: dom.window.HTMLElement,
   HTMLInputElement: dom.window.HTMLInputElement,
+  Event: dom.window.Event,
   CustomEvent: dom.window.CustomEvent,
   KeyboardEvent: dom.window.KeyboardEvent,
   Node: dom.window.Node,
@@ -68,6 +69,7 @@ const typed: string[] = [];
 /** The addresses that the menu opened. */
 const visited: string[] = [];
 let engine = "ready";
+let statusFails = false;
 let badAddress = false;
 /** As the backend makes them: longer than the engine takes in a command. */
 const ID = "0123456789abcdef0123456789abcdef";
@@ -112,6 +114,7 @@ function backend(url: URL, init?: RequestInit): Response {
     if (url.pathname.endsWith("/set")) rules = [...rules.filter((each) => !same(each, old)), rule!];
     return Response.json({ result: { bindings: rules.map((each) => ({ ...each, custom: true })), broken: false } });
   }
+  if (url.pathname === "/local/engine/status" && statusFails) return new Response(null, { status: 502 });
   if (url.pathname === "/local/engine/status") return Response.json({ state: engine });
   if (badAddress && url.pathname.endsWith("/save")) return Response.json({ detail: "invalid_preview" }, { status: 422 });
   if (url.pathname.startsWith("/local/terminal/")) {
@@ -153,7 +156,7 @@ afterEach(async () => {
   trusted.clear();
   typed.length = visited.length = 0;
   engine = "ready";
-  badAddress = engineFails = false;
+  badAddress = engineFails = statusFails = false;
   whenDone = { project: null, everywhere: null };
   settled.length = 0;
   onSetup = { project: null, everywhere: null };
@@ -379,6 +382,27 @@ void it("offers the stop only while the chat engine is there", async () => {
     switches.map((each) => each.id.split("-").at(-1)),
     ["open", "everywhere"],
   );
+});
+
+void it("offers the stop after a failed read of the engine state, also while the engine starts", async () => {
+  const stop = () => [...dialog()!.querySelectorAll("[role=switch]")].some((each) => each.id.endsWith("-stop"));
+  const nextPoll = () => act(async () => new Promise((resolve) => setTimeout(resolve, 2_200)));
+  // The page knows an engine that is off before the read fails.
+  engine = "off";
+  await openMenu(await show());
+  await click(items().at(-1)!);
+  await unmount?.();
+  statusFails = true;
+  await openMenu(await show());
+  await click(items().at(-1)!);
+  assert.equal(stop(), false);
+  statusFails = false;
+  engine = "starting";
+  await nextPoll();
+  assert.equal(stop(), true);
+  engine = "ready";
+  await nextPoll();
+  assert.equal(stop(), true);
 });
 
 const labelled = (label: string) => {
