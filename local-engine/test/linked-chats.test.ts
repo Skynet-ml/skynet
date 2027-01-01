@@ -42,6 +42,12 @@ function repository(base: string): string {
   return folder;
 }
 
+/** T3 refuses a busy computer. The load of the machine that runs the test must not decide. */
+function idleOptions(baseDir: string): ReturnType<typeof sidecarOptions> {
+  const options = sidecarOptions(baseDir);
+  return { ...options, env: { ...options.env, NODE_OPTIONS: `--require ${join(adapterDir, "fake/idle-computer.cjs")}` } };
+}
+
 async function engines(count: number, work: (chats: LocalChat[], sidecars: Sidecar[], bases: string[]) => Promise<void>, settings: (options: ReturnType<typeof sidecarOptions>) => object = () => ({})): Promise<void> {
   const sidecars: Sidecar[] = [];
   const chats: LocalChat[] = [];
@@ -49,7 +55,7 @@ async function engines(count: number, work: (chats: LocalChat[], sidecars: Sidec
   try {
     for (let index = 0; index < count; index++) {
       bases.push(makeBaseDir());
-      const options = sidecarOptions(bases[index]!);
+      const options = idleOptions(bases[index]!);
       const sidecar = await startSidecar({ ...options, ...settings(options) });
       sidecars.push(sidecar);
       chats.push(await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken }));
@@ -442,7 +448,7 @@ test("after a restart, a repeated start goes on in its chat, and without that co
     // The engine of this computer starts again on its own data.
     await here.close();
     await sidecars[0]!.stop();
-    sidecars[0] = await startSidecar(sidecarOptions(bases[0]!));
+    sidecars[0] = await startSidecar(idleOptions(bases[0]!));
     chats[0] = await openLocalChat({ httpBaseUrl: sidecars[0].httpBaseUrl, credential: sidecars[0].bootstrapToken });
     const links = linksOf(chats[0]);
     await until(async () => (await links.list()).some(({ status }) => status === "online"), "link after the restart");
