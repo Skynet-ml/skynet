@@ -61,18 +61,19 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
   const [error, setError] = React.useState<string | null>(null);
   const [attempt, setAttempt] = React.useState(0);
 
+  /** Shows a request that the engine no longer keeps open. An answer that was given here meanwhile is the newer one. */
+  const noteClosed = (read: Request | null) => {
+    if (read && (read.status !== "pending" || !read.answerable))
+      setAnswered((now) => (now?.id === read.id ? now : read));
+  };
+
   // The chat keeps the request as it was after its turn ended, so a card that mounts later asks the engine.
   const asks = given.status === "pending";
   React.useEffect(() => {
     if (!asks) return;
     let current = true;
     engineCall<Request | null>("requests", "read", chatId, id).then(
-      (read) =>
-        current &&
-        read &&
-        (read.status !== "pending" || !read.answerable) &&
-        // An answer that was given here while the engine read is the newer one.
-        setAnswered((now) => (now?.id === id ? now : read)),
+      (read) => current && noteClosed(read),
       // The card stays open. The engine refuses an answer that comes too late.
       () => {},
     );
@@ -110,6 +111,12 @@ export function HandoffRequestCard({ request: given }: { request: Request }) {
     } catch (failure) {
       const why = failure instanceof EngineError ? failure.reason : undefined;
       setError(isFailure(why) ? failureText(why) : msg("machine_handoff.action_failed"));
+      // Another window can have the answer, or the turn was removed. Then the card shows that.
+      try {
+        noteClosed(await engineCall<Request | null>("requests", "read", chatId, id));
+      } catch {
+        // The card keeps the error of the answer.
+      }
     } finally {
       setSending(false);
     }

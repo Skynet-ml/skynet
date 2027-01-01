@@ -23,7 +23,7 @@ import pytest
 from ...api.tests.turn_ends import quiet_background
 from ...config import settings
 from ...platform_compat import IS_WINDOWS
-from .. import cli_busy, cli_update
+from .. import cli_busy, cli_secrets, cli_settings, cli_update
 from ..chat_providers import acp_registry, kept_clis, registry
 from ..t3.client import T3DisconnectedError, T3EngineError, T3UnsupportedError
 
@@ -464,6 +464,35 @@ async def test_an_update_installs_and_reads_the_new_version(home: Path, monkeypa
     assert (result["status"], result["version"], result["reason"]) == ("updated", "1.1.0", None)
     assert "sk-secret-value" not in (home / "env").read_text(encoding="utf-8")
     assert not cli_busy.is_updating("fx")
+
+
+async def test_no_value_of_the_password_manager_reaches_a_version_read_or_an_update(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither signs in, so a value that Skynet already knows stays out. A variable from the settings is there."""
+    monkeypatch.setattr(settings, "local_state_dir", str(home / "state"))
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("fx", {"env": {"PLAIN": "1", "FX_KEY": place}})
+    version = home / "version"
+    version.write_text("1.0.0", encoding="utf-8")
+    body = (
+        f'if [ "$1" = upgrade ]; then env > "{home}/update"; printf 1.1.0 > "{version}"\n'
+        f'else env > "{home}/read"; cat "{version}"; fi'
+    )
+    _find(monkeypatch, fx=_script(home / ".local/bin/fx", body))
+    _newest(monkeypatch, "1.1.0")
+    cli_secrets.connect(lambda references, _fresh: ["made-up-value-7731"] * len(references))
+    try:
+        assert (await asyncio.to_thread(cli_settings.user_env, "fx"))["FX_KEY"] == "made-up-value-7731"
+        await cli_update.start_update("fx")
+        assert (await _finish("fx"))["status"] == "updated"
+        assert cli_settings.known_env("fx")["FX_KEY"] == "made-up-value-7731"
+    finally:
+        cli_secrets.connect(None)
+    for name in ("read", "update"):
+        lines = (home / name).read_text(encoding="utf-8").splitlines()
+        assert "PLAIN=1" in lines
+        assert not [line for line in lines if "FX_KEY" in line or "made-up-value-7731" in line]
 
 
 async def test_a_failed_update_gives_a_reason_without_secrets(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -592,7 +592,9 @@ def quota(provider_id: str, access: set[str]) -> dict[str, Any]:
     if reader is None:
         return _quota("none")
     # Without that variable, the read could show the limits of another sign-in.
-    if cli_settings.env_references("opencode" if provider_id in _OPENCODE_IDS else provider_id):
+    try:
+        cli_accounts.check_env_secrets("opencode" if provider_id in _OPENCODE_IDS else provider_id)
+    except cli_accounts.AccountError:
         return _quota("unavailable")
     if provider_id in _NEEDS_ACCESS and provider_id not in access:
         own = plan_usage.reader(provider_id)

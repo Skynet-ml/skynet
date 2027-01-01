@@ -887,6 +887,8 @@ class ChatControl:
                     request["user_only"] = False
         except T3EngineError as error:
             turn.error = _cut(f"{error.code}: {error.message}", _DETAIL_CHARS)
+        except ChatBusyError:
+            turn.error = "chat_busy: another turn of this chat has another permission mode. Wait until it is idle."
         except Exception:
             logger.exception("A turn of the CLI-control server failed")
             turn.error = "The turn failed in Skynet."
@@ -1267,6 +1269,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 text=message,
                 model=await control.model_choice(model, effort),
                 permission_mode=ENGINE_MODES[permission_mode],
+                ceiling=ENGINE_MODES[_ceiling(principal)],
                 folder=project,
                 workspace={"type": "new-worktree", "baseRef": worktree_base or "HEAD"} if new_worktree else None,
             )
@@ -1313,7 +1316,13 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                     raise ToolError("no_turn_to_steer: no turn of this server runs in the chat. Use delivery 'queue'.")
                 steer = {"messageId": _engine_id(key), "text": plain_text(message), "delivery": "steer"}
                 try:
-                    async with own_modes.for_user(get_engine().client(), chat.id, joins=True):
+                    async with (
+                        own_modes.for_user(get_engine().client(), chat.id, joins=True),
+                        own_modes.changing(chat.id),
+                    ):
+                        # The user can change the mode after the first check.
+                        own_modes.check(chat.id)
+                        control.check_chat_mode(await control.chat(principal, chat.id), principal)
                         await control.ask_engine("turns", "send", chat.id, steer)
                 except T3EngineError as error:
                     raise ToolError(f"{error.code}: {error.message}") from error
@@ -1323,7 +1332,11 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 key,
                 _Turn(username=principal.username, mode=mode, model="", effort=None, conversation_id=chat.id),
                 EngineTurn(
-                    chat_id=chat.id, message_id=_engine_id(key), text=message, permission_mode=ENGINE_MODES[mode]
+                    chat_id=chat.id,
+                    message_id=_engine_id(key),
+                    text=message,
+                    permission_mode=ENGINE_MODES[mode],
+                    ceiling=ENGINE_MODES[_ceiling(principal)],
                 ),
                 _QUEUE_SECONDS,
             )
@@ -1354,6 +1367,7 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 text=message,
                 model=await control.model_choice(row["value"], chat.effort, chat),
                 permission_mode=ENGINE_MODES[mode],
+                ceiling=ENGINE_MODES[_ceiling(principal)],
             )
         else:
             picks = await asyncio.to_thread(lambda: cli_accounts.subagent_picks(local_workspace(chat.id)))
@@ -1507,7 +1521,19 @@ def build_cli_mcp(control: ChatControl) -> FastMCP:
                 choice = await control.model_choice(chosen["model"], chosen["effort"], chat)
                 await control.ask_engine("turns", "setModel", chat.id, choice)
             if chosen["mode"] != chat.mode:
-                await control.ask_engine("turns", "setPermissionMode", chat.id, ENGINE_MODES[chosen["mode"]])
+                try:
+                    # The user's picks for the side chats stay, and a pick since the check above wins.
+                    await own_modes.pick(
+                        get_engine().client(),
+                        chat.id,
+                        ENGINE_MODES[chosen["mode"]],
+                        True,
+                        expected=chat.engine["permissionMode"],
+                    )
+                except own_modes.ChangedModeError as error:
+                    raise ToolError(f"chat_changed: {error.message}") from error
+                except T3EngineError as error:
+                    raise ToolError(f"{error.code}: {error.message}") from error
         return {
             "chat_id": chat.id,
             "model": chosen["model"],

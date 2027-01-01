@@ -44,8 +44,9 @@ exec "${process.execPath}" "${join(adapterDir, "fake/acp-agent.ts")}"
   const accounts = options.initialSettings!["providerInstances"] as Record<string, object>;
   const initialSettings = { ...options.initialSettings, providerInstances: { ...accounts, [FAKE_ACCOUNT]: { ...accounts[FAKE_ACCOUNT], config: { source: "local", commandPath: join(bin, "fake-cli"), commandArgs: [] } } } };
   writeFileSync(join(options.baseDir, "service.env"), `OP_SERVICE_ACCOUNT_TOKEN=${TOKEN}\nANTHROPIC_API_KEY=not-for-the-engine\n`);
-  sidecar = await startSidecar({ ...options, initialSettings, env: { ...options.env, PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } });
-  chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, server: options });
+  const server = { ...options, env: { ...options.env, PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) } };
+  sidecar = await startSidecar({ ...server, initialSettings });
+  chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, server });
 });
 after(async () => {
   await chat?.close();
@@ -177,6 +178,43 @@ test("op gets the sign-in from the server only; an agent's program and a termina
   const folder = join(sidecarBase, "op-program");
   assert.deepEqual([folder, join(folder, "op")].map((path) => statSync(path).mode & 0o777), [0o700, 0o700]);
   assert.ok(![join(folder, "op"), join(folder, "op.mjs"), sidecar.logPath].some((path) => readFileSync(path, "utf8").includes(TOKEN)));
+});
+
+test("Skynet reads a secret as T3 does, for a CLI that it starts itself", async (t) => {
+  const printed: string[] = [];
+  for (const name of ["log", "info", "warn", "error", "debug"] as const) t.mock.method(console, name, (...args: unknown[]) => printed.push(args.map(String).join(" ")));
+  const { secretSources } = chat;
+  const reads = () => readFileSync(join(base, "op.log"), "utf8").split("\n").filter((line) => line.endsWith(GOOD)).length;
+  await secretSources.save({ name: "Own", account: "acme" });
+  const good = { provider: "own", reference: GOOD };
+  const bad = { provider: "own", reference: "op://Work/api/missing" };
+  const before = existsSync(join(base, "op.log")) ? reads() : 0;
+  assert.deepEqual(await secretSources.read([good]), [{ value: VALUE, source: "Own" }]);
+  assert.match(readFileSync(join(base, "op.log"), "utf8"), /^--cache=false read --account=acme --no-newline op:\/\/Work\/api\/key$/m);
+  // T3 keeps each answer, so a poll does not ask the user to unlock the store again.
+  assert.deepEqual(await secretSources.read([good]), [{ value: VALUE, source: "Own" }]);
+  assert.equal(reads(), before + 1);
+  await secretSources.read([good], { fresh: true });
+  assert.equal(reads(), before + 2);
+  // A good check is T3's own read, and then the value is read again for the next start.
+  await secretSources.check(good);
+  const checked = reads();
+  await secretSources.read([good]);
+  assert.equal(reads(), checked + 1);
+
+  assert.deepEqual(await secretSources.read([good, bad]), [{ value: VALUE, source: "Own" }, { value: null, source: "Own" }]);
+  assert.deepEqual(await secretSources.read([{ provider: "gone", reference: GOOD }]), [{ value: null, source: "gone" }]);
+  // A pasted secret goes to no program and into no error.
+  await assert.rejects(secretSources.read([{ provider: "own", reference: VALUE }]), (error: Error & { reason?: string }) => error.reason === "reference" && !error.message.includes(VALUE));
+  // Another account of the source is another secret.
+  await secretSources.save({ id: "own", name: "Own", account: "other" });
+  await secretSources.read([good]);
+  assert.match(readFileSync(join(base, "op.log"), "utf8"), /read --account=other --no-newline op:\/\/Work\/api\/key/);
+  await secretSources.remove("own");
+  assert.deepEqual(await secretSources.read([good]), [{ value: null, source: "own" }]);
+
+  assert.equal(process.env["OP_SERVICE_ACCOUNT_TOKEN"], undefined);
+  assert.ok(![VALUE, TOKEN].some((secret) => printed.join("\n").includes(secret) || readFileSync(sidecar.logPath, "utf8").includes(secret)));
 });
 
 test("only the 1Password sign-in and the app id come from the file", () => {

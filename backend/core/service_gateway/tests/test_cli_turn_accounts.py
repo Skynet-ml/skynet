@@ -19,7 +19,7 @@ from sqlalchemy import create_engine
 from core.config import settings
 from core.exceptions import ServiceError
 from core.i18n import t_locale
-from core.local import cli_accounts, cli_quota, cli_settings, cli_suggestion
+from core.local import cli_accounts, cli_quota, cli_secrets, cli_settings, cli_suggestion
 from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ChatMode,
@@ -1484,7 +1484,7 @@ async def test_a_delete_stops_a_chat_on_an_added_account(
 async def test_a_variable_from_a_password_manager_stops_the_turn_and_the_spare(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Only the chat engine reads the value, so Skynet's own turn names the variable and starts no CLI."""
+    """A value that the engine cannot read stops the turn with the variable's name, and no CLI starts."""
     factory = _install(monkeypatch, "codex-cli")
     place = {"provider": "work", "reference": "op://Work/api/key"}
     cli_settings.save_settings("codex-cli", {"env": {"OPENAI_API_KEY": place}})
@@ -1494,3 +1494,25 @@ async def test_a_variable_from_a_password_manager_stops_the_turn_and_the_spare(
     assert error.value.params["variable"] == "OPENAI_API_KEY"
     assert not await cli_turn.prewarm_host_cli("codex-cli/m1", ChatMode.SUPERVISED, CliTurnSettings())
     assert factory.sessions == []
+
+
+async def test_a_turn_gets_the_value_from_the_password_manager(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The turn reads the value before its CLI starts on the event loop, and keeps it out of the turn's own data."""
+    factory = _install(monkeypatch, "codex-cli")
+    place = {"provider": "work", "reference": "op://Work/api/key"}
+    cli_settings.save_settings("codex-cli", {"env": {"OPENAI_API_KEY": place}})
+    seen: list[str] = []
+
+    async def script(_config: SessionConfig, _session: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Note the variable that the CLI gets."""
+        seen.append(cli_settings.user_env("codex-cli")["OPENAI_API_KEY"])
+        yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
+
+    factory.script = script
+    cli_secrets.connect(lambda _references, _fresh: ["made-up-7731"])
+    try:
+        await _send("codex-cli", tmp_path / "chat", tmp_path)
+    finally:
+        cli_secrets.connect(None)
+    assert seen == ["made-up-7731"]
+    assert "made-up-7731" not in repr(_configs(factory))

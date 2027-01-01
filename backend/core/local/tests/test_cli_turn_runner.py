@@ -632,7 +632,7 @@ async def test_a_strict_turn_refuses_permissions_and_ends_at_the_first_tool(tmp_
 
 
 def test_a_variable_from_a_password_manager_stops_the_turn(work: Path) -> None:
-    """Only the chat engine reads the value, so the CLI does not start without the variable.
+    """Without the value from the engine, the CLI does not start.
 
     Args:
         work: The working folder.
@@ -640,5 +640,5 @@ def test_a_variable_from_a_password_manager_stops_the_turn(work: Path) -> None:
     place = {"provider": "work", "reference": "op://Work/api/key"}
     cli_settings.save_settings("claude-code", {"env": {"ANTHROPIC_API_KEY": place}})
     reply = _turn(work, "start a child")
-    assert "The value of ANTHROPIC_API_KEY is in a password manager" in (reply.error or "")
+    assert "The value of ANTHROPIC_API_KEY cannot be read from its password manager" in (reply.error or "")
     assert not (work / "child").exists()

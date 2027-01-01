@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.local import cli_settings
+from core.local import cli_secrets, cli_settings
 from core.local.chat_providers import claude, opencode
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.claude_code import claude_env, cli_argv, find_claude
@@ -59,10 +59,14 @@ def can_restore_files(point: RewindPoint) -> bool:
     """
     if point.dropped < 1 or not point.cwd.is_dir():
         return False
-    if point.provider_id == claude.PROVIDER_ID:
-        return _claude_checkpoint(point) is not None
-    if point.provider_id == opencode.PROVIDER_ID:
-        return _opencode_changed(point)
+    try:
+        if point.provider_id == claude.PROVIDER_ID:
+            return _claude_checkpoint(point) is not None
+        if point.provider_id == opencode.PROVIDER_ID:
+            return _opencode_changed(point)
+    except cli_secrets.UnreadableSecretError:
+        # The CLI cannot start for the restore either.
+        return False
     return False
 
 
@@ -75,6 +79,10 @@ async def restore_files(point: RewindPoint) -> None:
     Raises:
         FileRestoreError: When the CLI cannot restore them, fails or takes too long.
     """
+    try:
+        await asyncio.to_thread(cli_settings.user_env, point.provider_id)
+    except cli_secrets.UnreadableSecretError as exc:
+        raise FileRestoreError(str(exc)) from None
     try:
         async with asyncio.timeout(_RESTORE_SECONDS):
             if point.provider_id == claude.PROVIDER_ID:

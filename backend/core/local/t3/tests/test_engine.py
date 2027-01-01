@@ -15,6 +15,7 @@ import pytest
 
 from ....config import settings
 from ....platform_compat import IS_WINDOWS, new_group_kwargs
+from ... import cli_secrets
 from ...tests.fake_wsl import turn_on
 from .. import accounts, keep_awake, model_lists
 from .. import engine as engine_mod
@@ -102,6 +103,47 @@ async def test_starts_calls_and_stops(
     assert not _alive(start["pid"])
     await engine.start()
     await _until(lambda: engine.status()["state"] == "ready")
+    await engine.stop()
+
+
+async def test_the_engine_reads_secrets_for_the_clis_that_skynet_starts(noted: Noted) -> None:
+    """A thread waits for an engine that starts. An engine that is off gives no value and no old one."""
+    good, locked = ({"provider": "work", "reference": f"op://Work/{name}/key"} for name in ("api", "locked"))
+    engine = T3Engine()
+    with pytest.raises(OSError, match="off"):
+        await asyncio.to_thread(engine.read_secrets, [good], False)
+    await engine.start()
+    assert engine.status()["state"] == "starting"
+    assert await asyncio.to_thread(engine.read_secrets, [good, locked], False) == ["made-up-7731", None]
+    with pytest.raises(cli_secrets.UnreadableSecretError, match="LOCKED"):
+        await asyncio.to_thread(cli_secrets.read, {"GOOD": good, "LOCKED": locked})
+    assert cli_secrets.known({"GOOD": good, "LOCKED": locked}) == {"GOOD": "made-up-7731"}
+    (asked, *_) = [json.loads(one["body"]) for one in noted("requests") if one["path"] == "/v1/secretSources/read"]
+    assert asked == [[good, locked], {"fresh": False}]
+    await engine.stop()
+    assert cli_secrets.known({"GOOD": good}) == {}
+    with pytest.raises(cli_secrets.UnreadableSecretError):
+        await asyncio.to_thread(cli_secrets.read, {"GOOD": good})
+    with pytest.raises(OSError, match="no answer"):
+        await asyncio.to_thread(engine.read_secrets, [good], False)
+
+
+async def test_each_start_gets_the_tool_servers_of_now(noted: Noted) -> None:
+    """T3 continues a cut turn by itself, so the addresses go in the first line."""
+    engine = T3Engine()
+    asked: list[int] = []
+
+    async def tool_servers() -> dict[str, dict[str, int]]:
+        """Return another value for each start."""
+        asked.append(len(asked))
+        return {"toolServers": {"c1": asked[-1]}}
+
+    engine.tool_servers = tool_servers
+    await engine.start()
+    await _until(lambda: engine.status()["state"] == "ready")
+    os.kill(noted("starts")[0]["pid"], signal.SIGKILL)
+    await _until(lambda: len(noted("starts")) == 2 and engine.status()["state"] == "ready")
+    assert [start["settings"]["toolServers"] for start in noted("starts")] == [{"c1": 0}, {"c1": 1}]
     await engine.stop()
 
 

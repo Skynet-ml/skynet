@@ -45,7 +45,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, TypeVar
 
 from core.config import settings
-from core.local import cli_settings, droid_credentials, wsl_engine
+from core.local import cli_secrets, cli_settings, droid_credentials, wsl_engine
 from core.local.chat_providers import antigravity_sign_in, kept_clis
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_login_folders import claude_login_token
@@ -341,7 +341,7 @@ class AccountError(Exception):
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
                 ``not_installed``, ``logout_failed``, ``not_available`` (on Windows or in WSL) or ``env_secret`` (a
-                variable whose value only the chat engine can read).
+                variable whose value cannot be read from the password manager).
             name: The account's :attr:`CliAccount.label`, when it is known. The variable for ``env_secret``.
             account_id: The account's id, for ``signed_out`` and ``paused``.
         """
@@ -829,19 +829,22 @@ def folder(provider_id: str, account_id: str) -> Path:
     return path
 
 
-def check_env_secrets(provider_id: str) -> None:
-    """Refuse a run that Skynet itself starts when it cannot read the value of one of the CLI's variables.
+def check_env_secrets(provider_id: str, retry: bool = False) -> None:
+    """Read the CLI's variables in the user's password manager before Skynet itself starts the CLI. Blocking.
 
-    Only the chat engine reads a password manager. Without the variable, the CLI could use another sign-in.
+    Without such a variable, the CLI could use another sign-in, so a value that cannot be read stops the start.
 
     Args:
         provider_id: The provider.
+        retry: Whether the user asks for the start, so a value that failed before is read again.
 
     Raises:
         AccountError: ``env_secret`` with the name of the variable.
     """
-    for name in cli_settings.env_references(provider_id):
-        raise AccountError("env_secret", name)
+    try:
+        cli_secrets.read(cli_settings.env_references(provider_id), retry)
+    except cli_secrets.UnreadableSecretError as error:
+        raise AccountError("env_secret", error.name) from None
 
 
 def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
@@ -919,7 +922,7 @@ def _first_env(provider_id: str) -> dict[str, str]:
     if vendor.folder_variable in cli_settings.FOLDER_IDS:
         return cli_folder_env(vendor.folder_variable)
     # The app has no folder setting for the other CLIs, so their chats get only these two sources.
-    chats = {**cli_env(), **cli_settings.user_env(provider_id)}
+    chats = {**cli_env(), **cli_settings.known_env(provider_id)}
     return {name: chats[name] for name in vendor.variables if chats.get(name)}
 
 
@@ -1365,10 +1368,14 @@ def _command(
     binary = find_cli(vendor.binary)
     if binary is None:
         raise AccountError("not_installed")
+    try:
+        own = cli_settings.user_env(provider_id)
+    except cli_secrets.UnreadableSecretError:
+        return None
     env = {
         **(windows_env() if IS_WINDOWS else {}),
         **cli_env(),
-        **cli_settings.user_env(provider_id),
+        **own,
         **_first_env(provider_id),
         "PATH": search_path(),
         **folder_env(provider_id, account_id),

@@ -4168,6 +4168,7 @@
   "local_providers.login.done": "{name} מחובר.",
   "local_providers.login.error.cancelled": "עצרתם את ההתחברות.",
   "local_providers.login.error.command_failed": "פקודת ההתחברות של הספק לא הסתיימה בהצלחה.",
+  "local_providers.login.error.env_secret": "‏{name} לא הופעל. Skynet לא יכול לקרוא משתנה של {name} ממקור הסודות שלו. בדקו את המקור ופתחו את הנעילה של מנהל הסיסמאות, ואז נסו שוב.",
   "local_providers.login.error.not_available": "Skynet לא יכול לעשות את זה עבור {name} במערכת הלינוקס (WSL). עשו את זה במסוף של אותה מערכת.",
   "local_providers.login.error.not_installed": "{name} לא מותקן במחשב הזה. התקינו אותו ונסו שוב.",
   "local_providers.login.error.sign_in_failed": "ההתחברות ל-{name} לא הסתיימה.",

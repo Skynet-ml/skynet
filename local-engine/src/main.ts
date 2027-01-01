@@ -10,6 +10,8 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Exposure } from "./exposure.ts";
 import { startHeadless, type Headless } from "./headless.ts";
+import { createToolRelay, type ToolRelay } from "./tool-relay.ts";
+import type { ChatToolServer } from "./types.ts";
 import { BrowserHost, bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, openLocalChat, startSidecar, connectConfig, type LocalChat, type Sidecar, type SidecarOptions } from "./index.ts";
 
 export interface EngineSettings {
@@ -20,6 +22,10 @@ export interface EngineSettings {
   readonly t3: SidecarOptions;
   /** The file where the desktop app writes the address of its browser. */
   readonly browserFile?: string;
+  /** Skynet's tools, by chat, when their address or token changed since T3 stored them. */
+  readonly toolServers?: Readonly<Record<string, ChatToolServer>>;
+  /** In WSL this process itself has the address of Skynet's tools. The tokens are new for this start. */
+  readonly toolRelay?: { readonly port: number; readonly chats: Readonly<Record<string, { readonly path: string; readonly token: string }>> };
   /** T3 gets the environment of this process too. The app on Windows cannot know the variables of a Linux system. */
   readonly inheritEnv?: boolean;
 }
@@ -72,6 +78,11 @@ function readSettings(): Promise<EngineSettings> {
   });
 }
 
+async function relayed(relay: ToolRelay, { port, chats }: NonNullable<EngineSettings["toolRelay"]>): Promise<Record<string, ChatToolServer>> {
+  const bound = await relay.prepare(port, Object.values(chats).map(({ token }) => token));
+  return Object.fromEntries(Object.entries(chats).map(([chatId, { path, token }]) => [chatId, { url: `http://127.0.0.1:${bound}${path}`, token }]));
+}
+
 async function run(settings: EngineSettings): Promise<number> {
   const started = Date.now();
   const exposure = new Exposure(settings.t3.baseDir);
@@ -84,14 +95,17 @@ async function run(settings: EngineSettings): Promise<number> {
   let sidecar: Sidecar | undefined;
   let chat: LocalChat | undefined;
   let headless: Headless | undefined;
+  const toolRelay = createToolRelay();
+  let { toolServers } = settings;
   try {
+    if (settings.toolRelay) toolServers = await relayed(toolRelay, settings.toolRelay);
     while (!stopping) {
       const attempt = Date.now();
       let code: number | null | undefined;
       let reason: string;
       port ??= await exposure.choosePort();
       exposure.starting();
-      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }) });
+      const starting = startSidecar({ ...settings.t3, bootstrapSecret, ...exposure.sidecarOptions, browserChannel: browserHost !== undefined, ...(port === undefined ? {} : { port }), ...(toolServers ? { toolServers } : {}) });
       try {
         await Promise.race([starting, stop.promise]);
         if (stopping) {
@@ -101,9 +115,11 @@ async function run(settings: EngineSettings): Promise<number> {
         sidecar = await starting;
         // The same port and folder let the open LocalChat connect again after a restart.
         port = sidecar.port;
+        // From here T3 has them, and Skynet can change them through T3.
+        toolServers = undefined;
         if (sidecar.browser) browserHost?.attach(sidecar.browser);
         if (!headless) {
-          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: () => bootstrapTokenOf(bootstrapSecret), stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure, server: settings.t3, ...(connect ? { connect } : {}), ...(browserHost ? { browserHost } : {}) });
+          chat ??= await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: () => bootstrapTokenOf(bootstrapSecret), stateFile: join(settings.t3.baseDir, "skynet-pending-imports.json"), exposure, toolRelay, server: settings.t3, ...(connect ? { connect } : {}), ...(browserHost ? { browserHost } : {}) });
           headless = await startHeadless({ chat, token: settings.token, ...(settings.port === undefined ? {} : { port: settings.port }) });
           process.stdout.write(`${JSON.stringify({ event: "ready", port: Number(new URL(headless.url).port) })}\n`);
         }
@@ -144,6 +160,7 @@ async function run(settings: EngineSettings): Promise<number> {
   } finally {
     exposure.close();
     browserHost?.close();
+    toolRelay.close();
     await headless?.close();
     await chat?.close();
     await sidecar?.stop();

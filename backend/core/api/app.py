@@ -78,6 +78,7 @@ from ..local.cli_probe import probe_env
 from ..local.skills_sync import SkillsSyncTimer
 from ..local.storage_cleanup import StorageCleanupTimer
 from ..local.t3.engine import get_engine as get_chat_engine
+from ..local.t3.tools import start_engine
 from ..local.t3.usage_data import get_usage_data
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
@@ -1093,7 +1094,7 @@ def create_app(
         schedule_runner.start()
         if settings.local_mode:
             # The engine first: before its start it looks as if it were off, and a cut turn must wait for it.
-            await get_chat_engine().start()
+            await start_engine()
             restart_continuer.start()
             get_usage_data().start()
         follow_up_runner.start()

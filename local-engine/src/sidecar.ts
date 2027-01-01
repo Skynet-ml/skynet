@@ -9,9 +9,10 @@ import { parseEnv } from "node:util";
 import { connectConfig } from "./connect.ts";
 import { sendHostPower } from "./host-power.ts";
 import { installOpProgram, ONE_PASSWORD_NAMES } from "./op-program.ts";
+import { serverName } from "./mcp.ts";
 import { installT3Program } from "./t3-program.ts";
 import type { DesktopBackendBootstrap } from "./t3.ts";
-import { HOME_WIDGETS_ON } from "./types.ts";
+import { HOME_WIDGETS_ON, type ChatToolServer } from "./types.ts";
 
 /** T3 exit codes after which a restart cannot help. */
 export const FATAL_EXIT_CODES: Record<number, string> = {
@@ -39,6 +40,8 @@ export interface SidecarOptions {
   readonly startTimeoutMs?: number;
   /** Written only when the base folder has no settings yet. */
   readonly initialSettings?: Readonly<Record<string, unknown>>;
+  /** The new address and token of Skynet's tools, by chat. T3 continues a cut turn when it starts, so a later call is too late. */
+  readonly toolServers?: Readonly<Record<string, ChatToolServer>>;
   /** Set: T3 shows its browser tabs in the desktop app, through `Sidecar.browser`. */
   readonly browserChannel?: boolean;
   /** Command placed in front of Node, for example `sandbox-exec -f profile`. Tests use it. */
@@ -136,6 +139,34 @@ function removeStoredLink(baseDir: string): void {
   for (const name of STORED_LINK) rmSync(join(baseDir, "userdata", "secrets", `${name}.bin`), { force: true });
 }
 
+/**
+ * Puts Skynet's tools of now into T3's settings. T3 takes a value that stands in the file over its stored one
+ * (`mcpServerSecrets.ts`, `materializeMcpServerSecrets`), and moves it to its secret store at its next save.
+ */
+function moveToolServers(settingsPath: string, toolServers: Readonly<Record<string, ChatToolServer>>): void {
+  let settings: { mcpServers?: Record<string, { transport?: unknown } | undefined> };
+  try {
+    settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  } catch {
+    // T3 itself handles a file that it cannot read. Skynet registers the tools again before the next message.
+    return;
+  }
+  let changed = false;
+  for (const [chatId, { url, token }] of Object.entries(toolServers)) {
+    const server = settings?.mcpServers?.[serverName(chatId)];
+    if (!server?.transport) continue;
+    server.transport = { type: "http", url, headers: [{ name: "Authorization", value: `Bearer ${token}`, sensitive: true }] };
+    changed = true;
+  }
+  if (changed) writeSettings(settingsPath, settings);
+}
+
+function writeSettings(settingsPath: string, settings: unknown): void {
+  const temporary = `${settingsPath}.${process.pid}`;
+  writeFileSync(temporary, JSON.stringify(settings, null, 2), { mode: 0o600 });
+  renameSync(temporary, settingsPath);
+}
+
 /** The server ended before it was ready. */
 export class SidecarStartError extends Error {
   readonly code: number | null;
@@ -149,11 +180,8 @@ export class SidecarStartError extends Error {
 export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   mkdirSync(join(options.baseDir, "userdata"), { recursive: true, mode: 0o700 });
   const settingsPath = join(options.baseDir, "userdata", "settings.json");
-  if (!existsSync(settingsPath)) {
-    const temporary = `${settingsPath}.${process.pid}`;
-    writeFileSync(temporary, JSON.stringify({ ...QUIET_SETTINGS, ...options.initialSettings }, null, 2), { mode: 0o600 });
-    renameSync(temporary, settingsPath);
-  }
+  if (!existsSync(settingsPath)) writeSettings(settingsPath, { ...QUIET_SETTINGS, ...options.initialSettings });
+  if (options.toolServers) moveToolServers(settingsPath, options.toolServers);
   if (!connectConfig(options.env)) removeStoredLink(options.baseDir);
   const port = options.port ?? (await freePort());
   const { bootstrapSecret } = options;

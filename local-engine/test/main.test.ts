@@ -1,9 +1,11 @@
 /** The engine as the desktop app runs it: a separate process with a real T3 server and the fake CLI. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
+import { startFakeToolServer } from "../fake/mcp-server.ts";
 import { T3Connection } from "../src/connection.ts";
 import { startSidecar } from "../src/index.ts";
 import { ORCHESTRATION, WS_METHODS } from "../src/t3.ts";
@@ -272,3 +274,66 @@ test("a T3 server that does not stop is gone when the engine is gone", async () 
     if (existsSync(pidFile) && alive(Number(readFileSync(pidFile, "utf8")))) process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
   }
 });
+
+/** Skynet's side of the relay: it gives each request to the tool server. */
+async function forward(port: number, server: { readonly url: string; readonly token: string }): Promise<void> {
+  const { body } = await fetch(`http://127.0.0.1:${port}/v1/toolRelay/open`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify([{}]) });
+  let session = "";
+  const lines = async function* () {
+    const decoder = new TextDecoder();
+    let rest = "";
+    for await (const chunk of body!) {
+      const parts = (rest + decoder.decode(chunk, { stream: true })).split("\n");
+      rest = parts.pop()!;
+      for (const part of parts) yield JSON.parse(part);
+    }
+  };
+  for await (const line of lines()) {
+    if (line.type === "session") session = line.id;
+    if (line.type !== "value") continue;
+    if (line.value.type === "listening") await post(port, `session/${session}/allow`, [[createHash("sha256").update(server.token).digest("hex")]]);
+    if (line.value.type !== "request") continue;
+    const { id, method, path, headers, body: sent } = line.value;
+    const authorization = new Map<string, string>(headers).get("authorization")!;
+    const answer = await fetch(new URL(path, server.url), { method, headers: { authorization }, ...(method === "POST" ? { body: Buffer.from(sent, "base64") } : {}) });
+    const data = Buffer.from(await answer.arrayBuffer()).toString("base64");
+    await post(port, `session/${session}/answer`, [{ id, status: answer.status, headers: [["content-type", answer.headers.get("content-type") ?? "text/plain"]], data, end: true }]);
+  }
+}
+
+/** The engine is killed during a turn, and starts again when Skynet's tools have another address. */
+for (const wsl of [false, true]) {
+  test(`a cut turn that T3 continues alone has Skynet's tools at their new address${wsl ? ", through the relay" : ""}`, async (t) => {
+    const baseDir = makeBaseDir();
+    const folder = join(baseDir, "project");
+    mkdirSync(folder);
+    const [before, after] = [await startFakeToolServer("old"), await startFakeToolServer("new")];
+    t.after(() => Promise.all([before.stop(), after.stop()]));
+    const first = engine(baseDir);
+    const port = await first.ready();
+    const created = await post(port, "threads/create", [{ id: "cut", folder, title: "Cut", model: { account: FAKE_ACCOUNT, model: "default" }, permissionMode: "full-access", toolServer: { url: before.url, token: before.token } }]);
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    await post(port, "turns/send", ["cut", { messageId: "cut-1", text: "[[say:half]][[sleep:25000]]" }]);
+    await until(async () => (await post(port, "threads/get", ["cut"])).body.result.messages.some((message: { role: string }) => message.role === "assistant"), "the first text");
+    const t3 = t3Of(first.pid);
+    process.kill(first.pid, "SIGKILL");
+    process.kill(t3, "SIGKILL");
+    await first.exited;
+    await before.stop();
+
+    const line = { token, t3: sidecarOptions(baseDir) };
+    const path = new URL(after.url).pathname;
+    const second = engine(baseDir, JSON.stringify(wsl
+      ? { ...line, toolRelay: { port: 0, chats: { cut: { path, token: after.token } } } }
+      : { ...line, toolServers: { cut: { url: after.url, token: after.token }, unknown: { url: after.url, token: "x" } } }));
+    const next = await second.ready();
+    if (wsl) void forward(next, after).catch(() => {});
+    const read = async () => JSON.stringify((await post(next, "threads/get", ["cut"])).body);
+    await until(async () => (await read()).includes("owner=new"), "the tools of the continued turn", 60_000).catch(async (error) => assert.fail(`${error.message}: ${(await read()).slice(-800)}`));
+    const saved = JSON.parse(readFileSync(join(baseDir, "userdata", "settings.json"), "utf8"));
+    assert.equal(Object.keys(saved.mcpServers).length, 1, "a chat that T3 does not have gets no server");
+    second.child.kill("SIGTERM");
+    assert.equal(await second.exited, 0);
+    assert.ok(!`${second.output.stdout}${second.output.stderr}`.includes(after.token));
+  });
+}

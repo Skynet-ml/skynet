@@ -203,7 +203,7 @@ def _claude_launch_args(saved: Mapping[str, Any]) -> str:
     # This computer cannot look at a folder in Linux.
     folders = [folder for folder in saved.get("extraFolders") or [] if wsl_engine.is_on() or Path(folder).is_dir()]
     extra = [f"--add-dir={folder}" for folder in folders if _usable(folder)]
-    variables = {**cli_settings.user_env("claude-code"), **cli_settings.env_references("claude-code")}
+    variables = {**cli_settings.plain_env("claude-code"), **cli_settings.env_references("claude-code")}
     chosen = {"--chrome", "--no-chrome"} & set(flags) or "CLAUDE_CODE_ENABLE_CFC" in variables
     # Without a flag the engine turns Chrome on by itself. The user's own flag or variable wins over the setting.
     if saved.get("chrome") is False and not chosen:
@@ -286,7 +286,7 @@ def _spec(provider: dict[str, Any], account: cli_accounts.CliAccount | None) -> 
     config = _config(provider_id, account_id)
     if config is None:
         return None
-    environment: dict[str, Any] = {**cli_settings.user_env(provider_id), **cli_settings.env_references(provider_id)}
+    environment: dict[str, Any] = {**cli_settings.plain_env(provider_id), **cli_settings.env_references(provider_id)}
     if account is not None and provider_id not in _HOME_VARIABLES:
         # The account's folder comes last: a variable of the user must not move the account to another sign-in.
         environment.update(_folder_env(provider_id, account_id))

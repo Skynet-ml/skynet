@@ -221,6 +221,9 @@ export { injectMcpAppCookieBootstrap, injectMcpAppCsp, injectMcpAppDocumentBoots
 export { messageMatcher } from "@t3tools/shared/paletteSearch";
 export { plainSearchText } from "@t3tools/server/src/orchestration-v2/messageSearchIndex.ts";
 export { buildSearchSnippet } from "@t3tools/server/src/orchestration-v2/ThreadSearch.ts";
+// The link of T3's server to its own package. The adapter's links do not have it.
+export * as SecretResolver from "@t3tools/server/node_modules/@t3tools/secret-provider-core/src/server/SecretResolver.ts";
+export { BUILT_IN_SECRET_PROVIDER_DRIVER_LIST } from "@t3tools/server/src/secrets/secretProviderDefinitions.ts";
 export { withoutWebhookUrlToken } from "@t3tools/server/src/scheduledTasks/webhookUrlToken.ts";
 // Dictation and reading aloud.
 export { SPEECH_STREAM_MAX_CHUNK_BYTES, SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";

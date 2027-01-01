@@ -17,6 +17,8 @@ export class Shell {
   /** T3 keeps the chats without a project in one project of its own, in this folder. */
   #scratch: string | undefined;
   #error: LocalChatError | undefined;
+  /** False while the archived chats are missing from the list. */
+  #whole = false;
   #retry: ReturnType<typeof setTimeout> | undefined;
   #stop: Unsubscribe;
   #stopConfig: Unsubscribe;
@@ -40,8 +42,9 @@ export class Shell {
     let waiting: T3ShellItem[] | undefined;
     const askArchive = (snapshot?: T3ShellItem, wait = 1000) => {
       const held: T3ShellItem[] = (waiting = []);
-      const show = (archived: ReadonlyArray<T3ThreadShell>) => {
+      const show = (archived: ReadonlyArray<T3ThreadShell>, whole: boolean) => {
         waiting = undefined;
+        this.#whole = whole;
         if (snapshot) this.#apply(snapshot);
         for (const thread of archived) this.#threads.set(thread.id, thread);
         for (const change of held) this.#apply(change);
@@ -50,13 +53,13 @@ export class Shell {
       };
       connection.call(ORCHESTRATION.getArchivedShellSnapshot, {}).then(
         (archive) => {
-          if (waiting === held) show(archive.threads);
+          if (waiting === held) show(archive.threads, true);
         },
         (error: LocalChatError) => {
           // A lost connection brings a new snapshot, which asks again.
           if (waiting !== held || error.code === "disconnected") return;
           // The other chats must not wait for the archived ones.
-          show([]);
+          show([], false);
           if (!this.#error) this.#retry = setTimeout(() => askArchive(undefined, Math.min(wait * 2, 30_000)), wait);
         },
       );
@@ -116,6 +119,11 @@ export class Shell {
     const thread = this.#threads.get(chatId);
     if (!thread) throw new LocalChatError("not_found", `There is no chat ${chatId}.`);
     return thread;
+  }
+
+  /** True when T3 does not have the chat. A list without its archived chats does not say so. */
+  isGone(chatId: string): boolean {
+    return this.#whole && !this.#threads.has(chatId);
   }
 
   threads(): Iterable<T3ThreadShell> {

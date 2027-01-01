@@ -299,6 +299,8 @@ export interface NativeStep {
 
 export interface ThreadsApi {
   list(): Promise<readonly ChatSummary[]>;
+  /** True when T3 does not have the chat. False while nobody knows, because the archived chats are still missing. */
+  isGone(chatId: string): Promise<boolean>;
   /** Calls back with the full list now and after each change. */
   watch(onChange: (chats: readonly ChatSummary[]) => void, onError: (error: LocalChatError) => void): Unsubscribe;
   create(input: CreateChatInput): Promise<ChatSummary>;
@@ -373,8 +375,13 @@ export interface TurnsApi {
   /** Puts a waiting message before another one, or at the end. */
   reorderQueued(chatId: string, turnId: string, beforeTurnId?: string | null): Promise<void>;
   setModel(chatId: string, model: ModelChoice): Promise<void>;
-  /** Side chats get the mode too, but not with `onlyThisChat`. */
-  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean): Promise<void>;
+  /**
+   * Side chats get the mode too, but not with `onlyThisChat`. With `expected`, the mode that the caller saw, a stricter
+   * mode that another client set after that comes back. The answer is then the newest mode that another client set,
+   * also a looser one, or null. A `disconnected` error then has the reason `not_sent` when nothing changed. Without it
+   * nobody knows the mode. Skynet's backend uses `expected`; the browser has no such argument.
+   */
+  setPermissionMode(chatId: string, mode: PermissionMode, onlyThisChat?: boolean, expected?: PermissionMode): Promise<PermissionMode | null>;
   setInteractionMode(chatId: string, mode: InteractionMode): Promise<void>;
   /** Null when no Stop waits. */
   stopState(chatId: string): Promise<StopState | null>;
@@ -3936,17 +3943,29 @@ export type HandoffState =
   | { readonly phase: "moved"; readonly computer: string }
   | { readonly phase: "failed"; readonly computer: string; readonly reason: HandoffFailure };
 
+/**
+ * `start` and `go` begin the move when the chat is free, and `start` also throws when T3 does not take an agent's request.
+ * `hold` only looks. `end` fails a move that is held for too long.
+ */
+export type HandoffStep = "start" | "go" | "hold" | "end";
+
 export interface HandoffApi {
   /** True when the engine is linked to at least one other computer. */
   linked(): Promise<boolean>;
   options(chatId: string): Promise<HandoffOptions>;
   /**
-   * Resolves when the move starts or waits. `watch` tells how it ends. A move that waits is forgotten when the engine stops.
-   * `requestId` is the agent's request that this accepts. T3 then keeps the wait, and a refusal has a `HandoffFailure` in `reason`.
+   * Makes the move wait. It begins only in `proceed`. `watch` tells how it ends. A move that waits is forgotten when the engine stops.
+   * `requestId` is the agent's request that this accepts.
    */
   start(chatId: string, environmentId: string, projectId?: string, requestId?: string): Promise<void>;
   /** The same move again, after it failed. */
   retry(chatId: string): Promise<void>;
+  /**
+   * The chat leaves with the permission mode that it has then, so the caller first checks that mode, and no move begins without it.
+   * `busy`: ask again, the chat works or moves. `held`: the chat is free and waits for a `go`, or T3 does not tell whether the agent's request is still open. `over`: nothing waits.
+   * With `start`, a refusal of an agent's request has a `HandoffFailure` in `reason`.
+   */
+  proceed(chatId: string, step: HandoffStep): Promise<"busy" | "held" | "over">;
   /** Keeps a chat here that waits for its move, or takes the message of a failed move away. */
   cancel(chatId: string): Promise<void>;
   /** Null: the chat has no move. */
@@ -4113,6 +4132,18 @@ export interface SecretSourcesApi {
   remove(sourceId: string): Promise<void>;
   /** Reads the secret one time and throws it away. `problem` is the text of T3; null: it works. */
   check(reference: SecretReference): Promise<{ readonly problem: string | null }>;
+  /**
+   * The secrets, for a CLI that Skynet starts itself. Only for the backend: a page must never reach this.
+   * As in T3, each answer stays in memory, also a failed one. `fresh` asks the store again.
+   */
+  read(references: readonly SecretReference[], options?: { readonly fresh?: boolean }): Promise<readonly SecretValue[]>;
+}
+
+export interface SecretValue {
+  /** Null: the store did not give it, or it is empty. */
+  readonly value: string | null;
+  /** The name of the source, or its id when the settings do not have it. */
+  readonly source: string;
 }
 
 /** The one switch for the widgets: their settings section, its search row and the agent tools. */

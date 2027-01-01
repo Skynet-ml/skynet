@@ -49,6 +49,7 @@ from core.local.cli_accounts import (
     FIRST,
     VENDORS,
     AccountError,
+    check_env_secrets,
     clear_limit,
     folder_env,
     login_changed,
@@ -534,7 +535,7 @@ def _without_saved_keys(provider: RegistryProviderFactory, env: dict[str, str]) 
     Returns:
         The environment, with a variable that the user saved in the settings kept.
     """
-    own = cli_settings.user_env(provider.provider_id)
+    own = {**cli_settings.plain_env(provider.provider_id), **cli_settings.env_references(provider.provider_id)}
     saved = cli_settings.keys_env(provider.provider_id)
     return {name: value for name, value in env.items() if name in own or name not in saved}
 
@@ -741,7 +742,8 @@ async def _install_cli(session: _Session, provider: Any) -> None:
     if IS_WINDOWS:
         session.feed(f"Skynet cannot install {provider.binary} on Windows yet. Install it, then sign in.\r\n".encode())
         raise LoginError("install_failed")
-    _spawn(session, shell_env(provider_id=session.provider_id))
+    # An install script needs no value from the password manager.
+    _spawn(session, shell_env(cli_settings.plain_env(session.provider_id)))
     await _type_line(session, provider_choices.INSTALL_COMMANDS[session.provider_id])
     remaining = _INSTALL_SECONDS - (time.monotonic() - session.started)
     try:
@@ -775,6 +777,11 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
 
     session.on_exit = on_exit
     try:
+        if session.kind == "login":
+            try:
+                await asyncio.to_thread(check_env_secrets, _account_of(session.provider_id)[0], retry=True)
+            except AccountError as error:
+                raise LoginError(error.reason) from None
         if session.kind == "install":
             if isinstance(provider, RegistryProviderFactory):
                 await _install_agent(session, provider)

@@ -2911,7 +2911,7 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
     own_modes.remember("c1", "approval-required", "full-access", "m1")
     assert (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
-    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True)]
+    assert calls[1:] == [("setPermissionMode", "c2", "approval-required", True, "full-access")]
     calls.clear()
     for path, args in (
         ("turns/resumeQueue", ["c1"]),
@@ -2926,19 +2926,131 @@ async def test_a_copy_and_a_held_queue_get_the_own_mode_of_the_chat(
     assert calls == []
     chats[0]["status"] = "idle"
     assert (await api.post("/v1/turns/resumeQueue", json={"args": ["c1"]})).is_success
-    assert calls == [("setPermissionMode", "c1", "approval-required", True), ("resumeQueue", "c1")]
+    assert calls == [("setPermissionMode", "c1", "approval-required", True, "full-access"), ("resumeQueue", "c1")]
     for path, args in (("resume", ["c1"]), ("retrySetup", ["c1", "t1"])):
         calls.clear()
         own_modes.remember("c1", "approval-required", "full-access", "m1")
         assert (await api.post(f"/v1/turns/{path}", json={"args": args})).is_success
-        assert calls == [("setPermissionMode", "c1", "approval-required", True), (path, *args)]
+        assert calls == [("setPermissionMode", "c1", "approval-required", True, "full-access"), (path, *args)]
+
+
+async def test_a_copy_without_an_answer_still_gets_the_own_mode_of_the_chat(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The engine can have made the copy, and a phone can send its next message."""
+    chats = [{"id": "c1", "permissionMode": "full-access", "status": "running"}]
+
+    async def call(_client: Any, _group: str, method: str, *args: Any) -> Any:
+        """Copy the chat, and lose the answer."""
+        if method == "fork":
+            chats.append({"id": "c2", "permissionMode": "full-access", "status": "idle"})
+            raise T3DisconnectedError("disconnected", "gone")
+        if method == "setPermissionMode":
+            next(chat for chat in chats if chat["id"] == args[0])["permissionMode"] = args[1]
+            return None
+        return [dict(chat) for chat in chats]
+
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(own_modes, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "approval-required", "full-access", "m1")
+    assert not (await api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"})).is_success
+    async with asyncio.timeout(5):
+        await asyncio.gather(*own_modes._tasks)
+    assert "c2" not in own_modes._read()
+    assert [chat["permissionMode"] for chat in chats] == ["full-access", "approval-required"]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/fork", {"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"}),
+        ("/fork", {"chatId": "c1", "newChatId": "c2", "sideChat": True}),
+        ("/v1/handoff/start", {"args": ["c1", "other"]}),
+        ("/v1/handoff/retry", {"args": ["c1"]}),
+    ],
+    ids=["fork", "side chat", "move", "second move"],
+)
+async def test_a_chat_in_doubt_is_not_copied_or_moved(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str, body: dict[str, object]
+) -> None:
+    """The engine gives the mode that the chat has, and nobody knows that the user allows it."""
+    call = AsyncMock(return_value=[{"id": "c1", "permissionMode": "full-access", "status": "running"}])
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "approval-required", "unknown", "")
+    answer = await api.post(path, json=body)
+    assert (answer.is_success, answer.json()["code"]) == (False, "refused")
+    call.assert_not_awaited()
+    assert own_modes._read().keys() == {"c1"}
+    own_modes._forget("c1")
+    assert (await api.post(path, json=body)).is_success
+    if "handoff" in path:
+        call.assert_awaited_with("handoff", "proceed", "c1", "start")
+
+
+async def test_the_page_cannot_let_a_move_begin(api: httpx.AsyncClient) -> None:
+    """Only the check of the chat's mode does."""
+    answer = await api.post("/v1/handoff/proceed", json={"args": ["c1", "go"]})
+    assert not answer.is_success
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_a_deleted_chat_has_no_stored_mode(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, damaged: bool
+) -> None:
+    """Its entry has no use. A file that cannot be read does not make a done delete fail."""
+    monkeypatch.setattr(T3Client, "call", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(router_mod, "get_chat_tools", lambda: SimpleNamespace(forget=AsyncMock()))
+    own_modes.remember("c1", "approval-required", "unknown", "")
+    own_modes.remember("c2", "approval-required", "full-access", "")
+    if damaged:
+        (tmp_path / "state" / own_modes.MODES_FILE).write_text("{", encoding="utf-8")
+    assert (await api.post("/v1/threads/delete", json={"args": ["c1"]})).is_success
+    if not damaged:
+        assert own_modes._read().keys() == {"c2"}
+
+
+async def test_a_pick_waits_for_a_looser_mode_while_an_unwatched_turn_works(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The page's change of the mode obeys the rule of the turns, and is stored for the chat."""
+    chats = [{"id": "c1", "permissionMode": "approval-required", "status": "running"}]
+    call = AsyncMock(return_value=chats)
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "auto", "approval-required", "m1")
+    path = "/v1/turns/setPermissionMode"
+    assert (await api.post(path, json={"args": ["c1", "full-access"]})).is_success
+    assert {args.args[1] for args in call.await_args_list} == {"list"}
+    assert own_modes._read()["c1"]["own"] == "full-access"
+    chats[0]["status"] = "idle"
+    assert (await api.post(path, json={"args": ["c1", "full-access", True]})).is_success
+    assert call.await_args_list[-1].args == ("turns", "setPermissionMode", "c1", "full-access", True)
+    assert own_modes._read() == {}
+
+
+@pytest.mark.parametrize("extra", [["auto"], ["auto", "some-id"]])
+async def test_a_page_cannot_send_the_arguments_of_skynets_own_change(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, extra: list[str]
+) -> None:
+    """Only the backend tells the engine which mode it expects."""
+    call = AsyncMock(return_value=[])
+    monkeypatch.setattr(T3Client, "call", call)
+    answer = await api.post("/v1/turns/setPermissionMode", json={"args": ["c1", "full-access", True, *extra]})
+    assert answer.status_code == 400
+    call.assert_not_awaited()
 
 
 async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(
     api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Else the copy can get the mode of the turn without an entry that gives the own one back."""
-    call = AsyncMock(return_value=[])
+    copy = {"id": "c2", "permissionMode": "full-access", "status": "idle"}
+    call = AsyncMock(return_value=[copy])
     monkeypatch.setattr(T3Client, "call", call)
     monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
     monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
@@ -2950,7 +3062,24 @@ async def test_a_copy_waits_for_the_start_of_an_unwatched_turn(
         own_modes.remember("c1", "full-access", "approval-required", "m1")
     assert (await fork).is_success
     assert own_modes._read().keys() == {"c1"}
-    assert [args.args[1] for args in call.await_args_list] == ["fork", "list"]
+    assert [args.args[1] for args in call.await_args_list] == ["fork", "list", "setPermissionMode"]
+
+
+async def test_a_copy_gets_the_pick_that_comes_while_it_starts(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The user's stricter pick is not finished yet, and the copy must not remember the older own mode."""
+    call = AsyncMock(return_value=[])
+    monkeypatch.setattr(T3Client, "call", call)
+    monkeypatch.setattr(router_mod, "tool_server_for", AsyncMock(return_value=None))
+    monkeypatch.setattr(router_mod.settings, "local_state_dir", str(tmp_path / "state"))
+    own_modes.remember("c1", "full-access", "approval-required", "m1")
+    async with own_modes.changing("c1"):
+        fork = asyncio.create_task(api.post("/fork", json={"chatId": "c1", "newChatId": "c2", "afterTurnId": "t1"}))
+        await asyncio.wait({fork}, timeout=0.3)
+        own_modes.remember("c1", "auto-accept-edits", "approval-required", "m1")
+    assert (await fork).is_success
+    assert own_modes._read()["c2"]["own"] == "auto-accept-edits"
 
 
 async def test_a_waiting_message_joins_a_stricter_unwatched_turn(
@@ -3014,6 +3143,13 @@ async def test_secret_sources_and_host_sign_ins_reach_the_engine(
     """A source, the address of a secret in it, and a sign-in to a Git host go to the engine with their arguments."""
     answer = await api.post(f"/v1/{method}", json={"args": args})
     assert answer.json() == {"result": {"path": f"/v1/{method}", "args": args}}
+
+
+async def test_no_page_can_read_a_secret(api: httpx.AsyncClient, noted: Noted) -> None:
+    """Only the backend itself asks for a value, for a CLI that it starts."""
+    answer = await api.post("/v1/secretSources/read", json={"args": [[_REFERENCE], {}]})
+    assert answer.status_code == 404
+    assert noted("requests") == []
 
 
 @pytest.mark.parametrize(

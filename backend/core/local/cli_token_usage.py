@@ -2810,7 +2810,7 @@ def read_token_usage(
     environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")} if env is None else env
     # Skynet starts each of these CLIs with the variables that the user saved for it, and only for it.
     own_env = {
-        provider: {**environ, **cli_settings.user_env(settings_id)} if env is None else environ
+        provider: {**environ, **cli_settings.known_env(settings_id)} if env is None else environ
         for provider, settings_id in _SETTINGS_IDS.items()
     }
     user_home = Path.home() if home is None else home

@@ -7,7 +7,7 @@ import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type ChatStreamEvents, type LocalChat, type Sidecar } from "../src/index.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
+import { FAKE_ACCOUNT, letMove, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 type Request = ChatStreamEvents["agent_request"];
 interface Engine {
@@ -192,9 +192,44 @@ test("a link: no, then a computer; and a move that the agent asks for", async ()
   const next = await move.until(() => move.asked().findLast(({ id, status }) => status === "pending" && id !== proposed.id), "the second request");
   await first.chat.handoff.start("move", environmentId, undefined, next.id);
   assert.equal((await first.chat.requests.read("move", next.id)).status, "accepted");
+  await letMove(first.chat, "move");
   for (let tries = 0; tries < 300 && !(await second.chat.threads.list()).some(({ title }) => title === "move"); tries++) await sleep(100);
   assert.ok((await second.chat.threads.list()).some(({ title }) => title === "move"));
   move.stop();
+});
+
+test("the requests of an old turn stay open, and a rewind of their turn ends them", async () => {
+  const chat = await open("old");
+  const { code } = await second.chat.computerLinks.invite({ address: second.sidecar.httpBaseUrl, access: "full-access" });
+  const { environmentId } = await first.chat.computerLinks.connect(code);
+  await chat.say("[[say:start]]");
+  await chat.frame("turn_end");
+  const link = use("t3_environment_link", { url: second.sidecar.httpBaseUrl, reason: "To run there.", requestedAccess: "read-only", clientRequestId: "old" });
+  const report = use("t3_feedback", { kind: "bug", subject: "t3_feedback", expected: "One.", actual: "Two.", workaround: "None.", userRequested: true });
+  await chat.say(`${use("t3_thread_handoff", { environmentId })}${link}${report}[[say:proposed]]`);
+  await chat.frame("turn_end", 1);
+  const idOf = (kind: Request["kind"]) => chat.asked().find((one) => one.kind === kind)!.id;
+  const ids = { handoff: idOf("handoff"), link: idOf("link"), feedback: idOf("feedback") };
+  const states = () =>
+    Promise.all(Object.values(ids).map(async (id) => {
+      const { status, answerable } = await first.chat.requests.read("old", id);
+      return [status, answerable];
+    }));
+  // T3 gives a part of a chat with at most 10 messages of the user.
+  for (let turn = 2; turn < 14; turn++) {
+    await chat.say("[[say:more]]");
+    await chat.frame("turn_end", turn);
+  }
+  assert.deepEqual(await states(), [["pending", true], ["pending", true], ["pending", true]]);
+
+  const checkpoint = (await first.chat.checkpoints.list("old")).find(({ turnNumber }) => turnNumber === 1)!;
+  await first.chat.checkpoints.rewind("old", { checkpointId: checkpoint.id, restoreFiles: false });
+  assert.deepEqual(await states(), [["cancelled", false], ["cancelled", false], ["cancelled", false]]);
+  const closed = { code: "refused", reason: "already_answered" };
+  await assert.rejects(first.chat.handoff.start("old", environmentId, undefined, ids.handoff), closed);
+  await assert.rejects(first.chat.requests.useLinked("old", ids.link, environmentId), closed);
+  await assert.rejects(first.chat.requests.closeReport("old", ids.feedback, "send"), closed);
+  chat.stop();
 });
 
 test("a report that the user asked for: T3 closes it here and sends nothing", async () => {

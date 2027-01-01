@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..config import Settings
 from ..platform_compat import IS_WINDOWS
-from . import cli_accounts, cli_login_folders
+from . import cli_accounts, cli_login_folders, cli_secrets
 from .chat_providers import antigravity_sign_in
 from .claude_chrome import forget_sign_ins, mac_signed_in
 from .claude_code import find_cli
@@ -191,7 +191,10 @@ def _ask_kiro() -> bool | None:
         return None
     argv = [binary, "whoami", "--format", "json"]
     # A command this short can end while Kiro replaces its own program, which breaks the update.
-    env = shell_env({"KIRO_NO_AUTO_UPDATE": "1"}, provider_id="kiro")
+    try:
+        env = shell_env({"KIRO_NO_AUTO_UPDATE": "1"}, provider_id="kiro")
+    except cli_secrets.UnreadableSecretError:
+        return None
     try:
         if IS_WINDOWS:
             ended = cli_accounts.run_on_windows(argv, env, _KIRO_SECONDS, subprocess.PIPE, subprocess.PIPE)

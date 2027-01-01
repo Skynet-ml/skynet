@@ -369,7 +369,8 @@ describe("real T3 server", () => {
     sidecar = started.sidecar;
     folder = join(started.baseDir, "project");
     mkdirSync(folder);
-    chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken });
+    // With the file, the guard of the pending imports is in place, as in the app.
+    chat = await openLocalChat({ httpBaseUrl: sidecar.httpBaseUrl, credential: sidecar.bootstrapToken, stateFile: join(started.baseDir, "adapter.json") });
     api = await startHeadless({ chat, token });
   });
   after(async () => {
@@ -406,6 +407,18 @@ describe("real T3 server", () => {
     }));
     await watching.until((line) => line.type === "value" && ids.every((id) => line["value"].some((entry: { id: string }) => entry.id === id)));
     watching.close();
+  });
+
+  test("a change of the permission mode with the arguments of Skynet's backend", async () => {
+    await ok("threads/create", [input("mode")]);
+    const mode = async () => (await ok("threads/list", [])).find((entry: { id: string }) => entry.id === "mode").permissionMode;
+    // `own_modes.py` sends these four. The last one must arrive: with another mode than the chat has, the answer tells the chat's.
+    assert.equal(await ok("turns/setPermissionMode", ["mode", "full-access", true, "approval-required"]), null);
+    assert.equal(await mode(), "full-access");
+    assert.equal(await ok("turns/setPermissionMode", ["mode", "approval-required", true, "auto"]), "full-access");
+    assert.equal(await mode(), "approval-required");
+    assert.deepEqual(await outcome(await call(api.url, "turns/setPermissionMode", ["mode", "full-access", true, "approval-required", "more"])), [400, "invalid"]);
+    assert.equal(await mode(), "approval-required");
   });
 
   test("a terminal session: output, write, resize, and a closed request keeps the shell", async () => {

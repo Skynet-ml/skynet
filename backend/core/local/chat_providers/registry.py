@@ -22,7 +22,7 @@ from core.config import settings
 from core.local import cli_model_rows, cli_session, cli_settings
 from core.local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
-from core.local.cli_accounts import DROID, FIRST, AccountError, choose, listing_env
+from core.local.cli_accounts import DROID, FIRST, AccountError, check_env_secrets, choose, listing_env
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +236,7 @@ async def _rows(
     try:
         if not await asyncio.to_thread(provider.available):
             return [], False
+        await asyncio.to_thread(check_env_secrets, provider.provider_id)
         # T3 Code's rule: a signed-out Kiro can open a browser sign-in when it lists its models.
         if provider.provider_id == "kiro" and await asyncio.to_thread(cli_session.chat_sign_in, "kiro") is False:
             return [], True

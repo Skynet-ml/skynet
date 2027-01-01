@@ -9,6 +9,7 @@
  *   [[steps:n]]    runs n pretend commands with no permission
  *   [[usage:n/size]] reports the context use
  *   [[servers]]    lists the names of the MCP servers this session got
+ *   A turn that T3 continues after a restart calls `whoami` on that server.
  *   [[sleep:ms]]   waits (a cancel ends it)
  *   [[ask]]        asks the user one question and waits for the answer
  * With no directive it repeats the prompt.
@@ -108,6 +109,8 @@ const say = (sessionId: string, text: string, kind = "agent_message_chunk") =>
 async function prompt(sessionId: string, session: Session, text: string): Promise<string> {
   session.cancelled = false;
   const steps = [...text.matchAll(/\[\[(\w+)(?::([^\]]*))?\]\]/g)];
+  // T3's own text for a turn that it continues has no steps.
+  if (text.includes("Continue where you left off.") && session.servers.some(({ name }) => name.startsWith("skynet-"))) steps.push(["", "mcp", "whoami"] as unknown as RegExpExecArray);
   if (steps.length === 0) say(sessionId, `echo: ${text}`);
   for (const [, name, value = ""] of steps) {
     if (session.cancelled) break;

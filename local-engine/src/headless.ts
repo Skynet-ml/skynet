@@ -50,7 +50,7 @@ type Group = Exclude<keyof LocalChat, "connectionState" | "onConnectionState" | 
 
 /** These calls get a code, a key or a password. T3 can repeat the input in the text of an error, so the log gets its name only. */
 const SECRET = new Set([
-  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "linkedSchedules/save", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
+  "computerLinks/connect", "connect/setAccess", "connect/signIn", "deviceHosts/check", "deviceHosts/save", "deviceHosts/testComputer", "guestLinks/create", "issueTrackers/connect", "linkedSchedules/save", "mcp/finishServerSignIn", "mcp/register", "mcp/saveServer", "providers/save", "providers/setApiKey", "providers/setModelServer", "requests/saveReference", "requests/saveSecret", "requests/storeReference", "requests/storeSecret", "schedules/save", "secretSources/check", "secretSources/read", "sourceControl/saveLogin", "speech/finishSignIn", "speech/saveKey", "sshComputers/answer", "traceServer/check", "traceServer/save",
 ]);
 
 /** Takes a callback, so it has its own route. */
@@ -62,13 +62,13 @@ const STREAMED = "streamed";
  */
 export const METHODS = {
   threads: {
-    list: "", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", find: "ss", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
+    list: "", isGone: "s", watch: STREAMED, create: "o", get: "s", loadEarlier: "s", find: "ss", rename: "ss", regenerateTitle: "s", setArchived: "sb", setPinned: "sb", markRead: "ss?", markUnread: "s",
     delete: "s", fork: "o", mergeBack: "s", dropUnused: "s", search: "s", linkTitles: "a", family: "s", nativeWork: "s", moveToProject: "ss", moveToFolder: "ss", leaveProject: "s",
   },
   stream: { open: STREAMED },
   turns: {
     send: "so", stop: "s", stopSubagent: "ss", resumeQueue: "ss?", cancelQueued: "ss", editQueued: "sss", promoteQueued: "ss", reorderQueued: "sss?", setModel: "so",
-    setPermissionMode: "ssb?", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
+    setPermissionMode: "ssb?s?", setInteractionMode: "ss", stopState: "s", forceStop: "ss?",
     recovery: "s", resume: "s", retrySetup: "ss", disconnect: "s", restartSession: "s",
   },
   approvals: { answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
@@ -108,7 +108,7 @@ export const METHODS = {
   },
   mcpScope: { get: "o", setChat: "so", setFolder: "so" },
   import: { scan: "o?", import: "a", delete: "s", used: "s" },
-  handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
+  handoff: { linked: "", options: "s", start: "sss?s?", retry: "s", proceed: "ss", cancel: "s", watch: STREAMED, limit: "s", adopt: "s" },
   movedChat: { watch: STREAMED, loadEarlier: "s", send: "so", addFile: "so", stop: "s", forceStop: "s", choices: "s", setModel: "so", setPermissionMode: "ss", setInteractionMode: "ss", servers: "s", openPort: "sn", closePort: "sn", answerApproval: "so", answerQuestion: "so", dismissQuestion: "ss" },
   requests: { read: "ss", saveSecret: "sso", declineSecret: "ss", storeSecret: "ss", saveReference: "sso", storeReference: "so", useLinked: "sss", declineLink: "ss", declineHandoff: "ss", closeReport: "sss", sendToMaker: "ss?" },
   homeWidgets: { watch: STREAMED, track: "o", refresh: "sss", ask: "ss", edit: "so", dismiss: "s", remove: "s" },
@@ -126,7 +126,7 @@ export const METHODS = {
     react: "oo", edit: "oo", editComment: "oos", labels: "o", setLabel: "osb", reviewers: "os?", requestReviewer: "oob", stack: "o", runStack: "oo", artifacts: "oo", filterOptions: "o", breakdown: "o", chats: "o", omittedPatch: "os", commitPatch: "os", fileContents: "oo",
   },
   reviewGuides: { get: "o", write: "o", settings: "", changeSettings: "o" },
-  secretSources: { list: "", save: "o", remove: "s", check: "o" },
+  secretSources: { list: "", save: "o", remove: "s", check: "o", read: "ao?" },
   sourceControl: { discover: "", publishHost: "sss?", publish: "so", mergeMethod: "s?", setMergeMethod: "o", setOffered: "o", setAccount: "o", setHostOn: "o", saveLogin: "o", startAppSignIn: "o", appSignInState: "o", cancelAppSignIn: "o", appSignOut: "o", appAccess: "o", starred: "", star: "" },
   issues: {
     list: "o", get: "sb?", olderComments: "ss", choices: "s", create: "o", edit: "so", comment: "ss", setState: "ss", setLabels: "sa", setAssignees: "sa",

@@ -11,7 +11,7 @@ import { T3Connection } from "../src/connection.ts";
 import { openLocalChat, startSidecar, type HandoffState, type LocalChat, type Sidecar, type SshComputersState } from "../src/index.ts";
 import { createSshComputers } from "../src/ssh-computers.ts";
 import { WS_METHODS } from "../src/t3.ts";
-import { adapterDir, FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
+import { adapterDir, FAKE_ACCOUNT, letMove, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 const SECRET = "made-up secret";
 const folder = mkdtempSync(join(tmpdir(), "skynet-ssh-"));
@@ -223,6 +223,7 @@ test("a chat moves to an SSH computer, also after the tunnel of that computer ca
       const stop = chat.handoff.watch(id, (state) => state && ["moved", "failed"].includes(state.phase) && (queueMicrotask(() => stop()), resolve(state)), reject);
     });
     await chat.handoff.start(id, computer!.environmentId, computer!.projectId ?? undefined);
+    await letMove(chat, id);
     assert.equal((await end).phase, "moved", JSON.stringify(await end));
   };
   try {

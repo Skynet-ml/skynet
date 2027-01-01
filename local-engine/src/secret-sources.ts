@@ -2,9 +2,25 @@
 import { join } from "node:path";
 import type { Context } from "./context.ts";
 import { inOrder } from "./in-order.ts";
-import { readServiceEnv, SERVICE_ENV_FILE } from "./sidecar.ts";
-import { id, isSecretReference, WS_METHODS, type RpcInput, type RpcSuccess } from "./t3.ts";
-import { LocalChatError, type SecretSource, type SecretSourcesApi, type SecretUse } from "./types.ts";
+import { readServiceEnv, SERVICE_ENV_FILE, type SidecarOptions } from "./sidecar.ts";
+import {
+  BUILT_IN_SECRET_PROVIDER_DRIVER_LIST,
+  ChildProcess,
+  ChildProcessSpawner,
+  Effect,
+  id,
+  isSecretReference,
+  Layer,
+  Logger,
+  ManagedRuntime,
+  nodeCryptoLayer,
+  nodeServicesLayer,
+  SecretResolver,
+  WS_METHODS,
+  type RpcInput,
+  type RpcSuccess,
+} from "./t3.ts";
+import { LocalChatError, type SecretReference, type SecretSource, type SecretSourcesApi, type SecretUse } from "./types.ts";
 
 type Settings = RpcSuccess<typeof WS_METHODS.serverGetSettings>;
 type Patch = RpcInput<typeof WS_METHODS.serverUpdateSettings>["patch"];
@@ -55,12 +71,45 @@ function newId(name: string, taken: ReadonlySet<string>): string {
   }
 }
 
-export function createSecretSources({ connection }: Context, baseDir?: string): SecretSourcesApi {
+/** Only the program that reads the secret gets the 1Password sign-in and the user's variables. */
+const withSignIn = (server: Server | undefined) =>
+  Layer.effect(
+    ChildProcessSpawner.ChildProcessSpawner,
+    Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
+      ChildProcessSpawner.make((command) => {
+        if (server === undefined || command._tag !== "StandardCommand") return spawner.spawn(command);
+        const env = { ...server.env, ...readServiceEnv(server.baseDir).onePassword };
+        return spawner.spawn(ChildProcess.make(command.command, command.args, { ...command.options, env, extendEnv: true }));
+      }),
+    ),
+  );
+
+/** T3's own reader of secrets. T3 has no call that gives a value, so it runs here a second time. */
+const createResolver = (settings: () => Promise<Settings>, server: Server | undefined) =>
+  ManagedRuntime.make(
+    SecretResolver.layer({ drivers: BUILT_IN_SECRET_PROVIDER_DRIVER_LIST, secretProviders: Effect.promise(async () => (await settings()).secretProviders) }).pipe(
+      Layer.provide(withSignIn(server)),
+      Layer.provide(Layer.mergeAll(nodeServicesLayer, nodeCryptoLayer)),
+      // stdout belongs to `main.ts`.
+      Layer.provideMerge(Logger.layer([])),
+    ),
+  );
+
+type Server = Pick<SidecarOptions, "baseDir" | "env">;
+
+export function createSecretSources({ connection }: Context, server?: Server): SecretSourcesApi {
+  const baseDir = server?.baseDir;
   const settings = () => connection.call(WS_METHODS.serverGetSettings, {});
   const change = (source: string, entry: unknown) =>
     connection.call(WS_METHODS.serverUpdateSettings, { patch: { secretProviders: { [source]: entry } } as Patch });
 
   const ordered = inOrder();
+  const resolver = createResolver(settings, server);
+  // A user can paste the secret itself as a reference. It must not go to the program or into an error.
+  const checked = ({ provider, reference }: SecretReference) => {
+    if (typeof reference !== "string" || !REFERENCE.test(reference.trim())) throw invalid("reference");
+    return { provider: id<never>(provider), reference: reference.trim() };
+  };
 
   return {
     async list() {
@@ -95,11 +144,25 @@ export function createSecretSources({ connection }: Context, baseDir?: string): 
       });
     },
 
-    async check({ provider, reference }) {
-      // A user can paste the secret itself here. It must not go to the program or into an error.
-      if (typeof reference !== "string" || !REFERENCE.test(reference.trim())) throw invalid("reference");
-      const answer = await connection.call(WS_METHODS.serverCheckSecretSource, { source: { provider: id<never>(provider), reference: reference.trim() } });
+    async check(reference) {
+      const source = checked(reference);
+      const answer = await connection.call(WS_METHODS.serverCheckSecretSource, { source });
+      // The check is T3's way to take a changed secret (`SecretCheck.ts`), so the next CLI start asks again too.
+      if (answer._tag === "Resolved") await resolver.runPromise(Effect.flatMap(SecretResolver.SecretResolver, (service) => service.invalidate([source])));
       return { problem: answer._tag === "Resolved" ? null : answer.detail };
+    },
+
+    async read(references, { fresh = false } = {}) {
+      const wanted = references.map(checked);
+      return resolver.runPromise(
+        Effect.gen(function* () {
+          const service = yield* SecretResolver.SecretResolver;
+          const values = yield* service.read(wanted, { fresh });
+          const names = yield* Effect.forEach(wanted, ({ provider }) => service.label(provider));
+          // T3 also takes a blank answer as unreadable (`ProviderInstanceRegistry.ts`, `readInstanceSecrets`).
+          return values.map((value, index) => ({ value: value?.trim() ? value : null, source: names[index]! }));
+        }),
+      );
     },
   };
 }

@@ -64,7 +64,7 @@ import { createStorage } from "./storage.ts";
 import { createStream } from "./stream.ts";
 import { createSuggestions } from "./suggestions.ts";
 import { createTerminal } from "./terminal.ts";
-import { createToolRelay } from "./tool-relay.ts";
+import { createToolRelay, type ToolRelay } from "./tool-relay.ts";
 import { createTextGeneration } from "./text-generation.ts";
 import { createThreads } from "./threads.ts";
 import { createTurns } from "./turns.ts";
@@ -90,9 +90,10 @@ export { bootstrapTokenOf, FATAL_EXIT_CODES, SidecarStartError, startSidecar, ty
  * `server` is how T3 was started. Without it, no workflow starts by hand, and the engine does not say whether the Cursor SDK is missing.
  * `browserHost` joins the browser of the desktop app. Without it, an agent's browser has no window.
  * `connect` is the service that makes this computer reachable from outside. Without it, `connect` says so and sends nothing.
+ * `toolRelay` is open when the address of Skynet's tools must answer before this connection is there.
  * `exposure` belongs to the process that starts T3. Without it, `phoneAccess` cannot open the server to the network.
  */
-export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure; readonly server?: WorkflowServer; readonly browserHost?: BrowserHost; readonly connect?: ConnectConfig }): Promise<LocalChat> {
+export async function openLocalChat(options: ConnectOptions & { readonly stateFile?: string; readonly exposure?: Exposure; readonly server?: WorkflowServer; readonly browserHost?: BrowserHost; readonly connect?: ConnectConfig; readonly toolRelay?: ToolRelay }): Promise<LocalChat> {
   const connection = await T3Connection.connect({ ...options, linksComputer: options.connect !== undefined });
   const shell = new Shell(connection);
   const context: Context = { connection, shell, cursorSdkMissing: options.server !== undefined && !hasCursorSdk(options.server.entry) };
@@ -107,7 +108,7 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
   });
   const guardedTurns = pending?.guard(turns) ?? turns;
   const handoff = createHandoff(context);
-  const toolRelay = createToolRelay();
+  const toolRelay = options.toolRelay ?? createToolRelay();
   const browser = createBrowser(context, options.browserHost, options.server?.baseDir);
   options.browserHost?.open(context, guardedTurns, async (chatId) => {
     const { on, folder } = await browser.agentAccess(shell.folderPath(shell.thread(chatId).projectId));
@@ -149,8 +150,8 @@ export async function openLocalChat(options: ConnectOptions & { readonly stateFi
     import: createImport(context, pending),
     handoff: handoff.api,
     movedChat: createMovedChat(context),
-    requests: createRequests(context),
-    secretSources: createSecretSources(context, options.server?.baseDir),
+    requests: createRequests(context, handoff),
+    secretSources: createSecretSources(context, options.server),
     homeWidgets: createHomeWidgets(context, guardedTurns, options.stateFile && join(dirname(options.stateFile), "skynet-widget-requests.json")),
     browser,
     storage: createStorage(context),

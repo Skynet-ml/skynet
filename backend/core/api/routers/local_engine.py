@@ -73,6 +73,8 @@ _STARTS_MESSAGE = {
     ("homeWidgets", "ask"): 0,
     ("homeWidgets", "refresh"): 1,
 }
+# They move a chat to another computer, which takes the mode that the chat has now.
+_MOVES_CHAT = {("handoff", "start"), ("handoff", "retry")}
 # In the texts of every other method, Skynet's tags become plain text, because the text can reach an agent and must
 # not look like Skynet's own notes. These texts go to a file, a search, the code host, a device, a web page or the own
 # tool of an app that a chat shows, so they stay exact.
@@ -1304,10 +1306,17 @@ def create_local_engine_router() -> APIRouter:
             cancels = (group, method) == ("turns", "cancelQueued") and len(body.args) == 2
             cancelled = await _queued_text(client, *body.args) if cancels else ""
             chat_at = _STARTS_MESSAGE.get((group, method))
+            result: Any = None
             if chat_at is not None and len(body.args) > chat_at:
                 joins = method == "promoteQueued"
                 async with own_modes.for_user(client, str(body.args[chat_at]), joins=joins):
                     result = await client.call(group, method, *body.args)
+            elif (group, method) == ("turns", "setPermissionMode") and len(body.args) > 1:
+                if len(body.args) > 3:
+                    raise T3EngineError("invalid", "The arguments do not fit this method.")
+                await own_modes.pick(client, str(body.args[0]), *body.args[1:])
+            elif (group, method) in _MOVES_CHAT:
+                result = await own_modes.move(client, method, *body.args)
             else:
                 result = await client.call(group, method, *body.args)
             if opens_wsl:
@@ -1317,6 +1326,7 @@ def create_local_engine_router() -> APIRouter:
             if (group, method) == ("usage", "redeemReset") and result["outcome"] == "reset":
                 await asyncio.to_thread(accounts.limits_reset, body.args[0])
             if (group, method) == ("threads", "delete") and settings.local_state_dir:
+                await own_modes.deleted(body.args[0])
                 await get_chat_tools().forget(body.args[0])
             return JSONResponse({"result": result})
         except T3EngineError as error:
@@ -1477,9 +1487,7 @@ def create_local_engine_router() -> APIRouter:
             if tool_server is not None:
                 request["toolServer"] = tool_server
             try:
-                # An unwatched turn that starts in between would give the copy its mode, and no entry.
-                async with own_modes.lock(body.chat_id):
-                    own_modes.copied(body.chat_id, body.new_chat_id)
+                async with own_modes.copying(client, body.chat_id, body.new_chat_id):
                     result = await client.call("threads", "fork", request)
                 await own_modes.give_back(client, body.new_chat_id, "")
                 return JSONResponse({"result": result})

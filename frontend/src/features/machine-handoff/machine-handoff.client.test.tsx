@@ -861,6 +861,35 @@ void test("a refused move keeps the request open and says why", async () => {
   assert.ok(!text().includes("raw engine text"));
 });
 
+void test("a request that closed while its card was open shows that after a refused answer, and no error", async () => {
+  const refused = () => json({ code: "refused", message: "raw engine text", reason: "already_answered" }, 409);
+  answers["handoff/options"] = () => options;
+  answers["requests/declineHandoff"] = refused;
+  answers["handoff/start"] = refused;
+  for (const label of ["Not now", "Move"]) {
+    const removed = { ...asked, id: `req-removed-${label}` } as Request;
+    answers["requests/read"] = () => removed;
+    await card(removed);
+    answers["requests/read"] = () => ({ ...removed, status: "cancelled", answerable: false });
+    await press(label);
+    assert.ok(text().includes("This request ended."), text());
+    assert.equal(button(label), undefined);
+    await act(async () => view.unmount());
+    view = createRoot(host);
+  }
+});
+
+void test("a refused answer keeps its error when the request does not load again", async () => {
+  answers["handoff/options"] = () => options;
+  answers["handoff/start"] = () => json({ code: "refused", message: "raw engine text", reason: "conflicts" }, 409);
+  answers["requests/read"] = () => json({ code: "internal", message: "raw engine text" }, 500);
+  await card({ ...asked, id: "req-unread-again" } as Request);
+  await press("Move");
+  assert.equal(called("requests/read").length, 2);
+  assert.ok(text().includes("The code has merge conflicts."), text());
+  assert.ok(button("Not now"));
+});
+
 void test("a request without a linked computer links one from the card, and an old request reads nothing", async () => {
   answers["handoff/options"] = () => ({ ...options, computers: [] });
   await card(asked);

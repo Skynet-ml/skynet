@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { openLocalChat, startSidecar, type HandoffState, type LocalChat, type LocalChatError, type MovedChatState, type PhoneAccessState, type Sidecar } from "../src/index.ts";
-import { FAKE_ACCOUNT, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
+import { FAKE_ACCOUNT, letMove, makeBaseDir, sidecarOptions, watch } from "./harness.ts";
 
 const model = { account: FAKE_ACCOUNT, model: "default" };
 
@@ -90,6 +90,7 @@ test("a code connects two computers, a chat moves over the link and stays readab
     const moves: Array<HandoffState | null> = [];
     here.handoff.watch("moves", (state) => moves.push(state), assert.ifError);
     await here.handoff.start("moves", environmentId);
+    await letMove(here, "moves");
     await until(() => moves.at(-1)?.phase === "moved" || (moves.at(-1)?.phase === "failed" && assert.fail(JSON.stringify(moves))), "move");
 
     const moved: MovedChatState[] = [];
