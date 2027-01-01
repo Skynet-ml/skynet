@@ -278,6 +278,23 @@ def _unbind_turn_registries() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _forget_registry_agents() -> Iterator[None]:
+    """Remove the agents of the ACP registry from the provider list after each test.
+
+    A listing of the models adds them to the process-wide ``PROVIDERS``. A later
+    test that reads the built-in providers would then see them too.
+
+    Yields:
+        Control to the test.
+    """
+    yield
+    if registry := sys.modules.get("core.local.chat_providers.registry"):
+        factory = registry.acp_registry.RegistryProviderFactory
+        for name in [name for name, provider in registry.PROVIDERS.items() if isinstance(provider, factory)]:
+            del registry.PROVIDERS[name]
+
+
+@pytest.fixture(autouse=True)
 def _clear_server_stop_flags() -> None:
     """Clear the flags that say this server stops, before each test.
 
