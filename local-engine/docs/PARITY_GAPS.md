@@ -106,7 +106,7 @@ Build each screen with Skynet's shared components. Do not copy T3's components, 
 
 - Adapter: done.
 - Screen: connected, not complete. Files: `features/read-aloud/components/ReadAloudParts.tsx`, `features/read-aloud/store.ts`, `features/read-aloud/engine-player.ts`, `features/read-aloud/components/EngineVoiceRows.tsx`.
-- The screen lacks: not proven on a real voice service or a real voice model; the shipped app leaves out `speech-rule-engine`, which reads mathematics aloud (docs/PACKAGING.md).
+- The screen lacks: not proven on a real voice service or a real voice model.
 
 ### 11. Keep the Mac awake while agents work, and less load
 

@@ -24,8 +24,8 @@ This set starts from an empty folder. It creates a chat, answers with a fake CLI
 
 ## What the app ships
 
-`desktop/scripts/engine-bundle.mjs` makes the bundle. It adds the packages for T3's own speech models and voices, and
-`@cursor/sdk`. Measured on 2027-01-01, macOS arm64, as the sum of the file sizes:
+`desktop/scripts/engine-bundle.mjs` makes the bundle. It adds the packages for T3's own speech models and voices,
+`speech-rule-engine` and `@cursor/sdk`. Measured on 2027-01-01, macOS arm64, as the sum of the file sizes:
 
 | Part | Size in the bundle |
 | --- | --- |
@@ -33,9 +33,10 @@ This set starts from an empty folder. It creates a chat, answers with a fake CLI
 | `onnxruntime-node`, `onnxruntime-common` | 45.9 MB |
 | `@cursor/sdk`, `@cursor/sdk-darwin-arm64`, `@statsig/*`, `zod` | 22.6 MB |
 | `transcribe-cpp`, `@transcribe-cpp/darwin-arm64-metal` | 10.1 MB |
+| `speech-rule-engine`, `@xmldom/xmldom`, `commander`, `wicked-good-xpath` | 5.2 MB |
 | `koffi`, `@koromix/koffi-darwin-arm64` | 1.3 MB |
 | `@breezystack/lamejs` | 0.5 MB |
-| **Total** | **258 MB, 77 MB as tar.gz** |
+| **Total** | **263 MB, 78 MB as tar.gz** |
 
 - Each package has the version that T3's lockfile has. `@cursor/sdk` has T3's patch in it.
 - The script keeps only the native files of its own system. `UNUSED` in the script names the other parts that it removes.
@@ -58,7 +59,7 @@ Each size is what the package added to the smallest set, before a removal of fil
 | `@breezystack/lamejs` | T3's voices, to make MP3 | 0.5 MB | LGPL-3.0 |
 | `t3-resource-monitor` (Rust program) | T3's resource view | not built here | MIT |
 
-The feature column comes from T3's source. The app does not ship `playwright-core` and `speech-rule-engine`.
+The feature column comes from T3's source. The app does not ship `playwright-core`.
 
 T3's own recipe is `t3/pin/scripts/build-cli-archive.ts`. It uses these two files:
 

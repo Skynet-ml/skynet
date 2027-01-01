@@ -91,6 +91,11 @@ describe("copyPackage", () => {
     expect(copied("koffi", "darwin", [...kept, "src/koffi/src/ffi.cc", "src/koffi/src/abi/arm64_asm.S", "vendor/node-api-headers/a.h", "doc/index.md"])).toEqual(kept);
   });
 
+  it("keeps the one file and the rules that read mathematics aloud", () => {
+    const kept = ["LICENSE", "lib/sre.js", "lib/mathmaps/en.json"];
+    expect(copied("speech-rule-engine", "darwin", [...kept, "js/index.js", "mjs/index.js", "bin/sre"])).toEqual(kept);
+  });
+
   it("keeps the build of the Cursor SDK that require() loads", () => {
     expect(copied("@cursor/sdk", "darwin", ["LICENSE.md", "dist/cjs/index.js", "dist/cjs/index.d.ts", "dist/esm/index.js", "dist/bundled/index.js"])).toEqual(["LICENSE.md", "dist/cjs/index.js"]);
   });

@@ -35,12 +35,12 @@ Build on the system that the app is for: Mac on a Mac, Windows on Windows.
 For development, set `SKYNET_DESKTOP_ENGINE_DIR` to a bundle or to an engine workspace
 (`node/`, `adapter/`, `t3/pin/`). A packaged app ignores this variable.
 
-The bundle contains the packages for T3's own speech models and voices. The models are not in it: T3 downloads a model
+The bundle contains the packages for T3's own speech models and voices, and `speech-rule-engine`, which reads
+mathematics aloud. The models are not in it: T3 downloads a model
 when the user asks for it. The bundle also contains `@cursor/sdk`, for Cursor chats. Its licence reserves all rights, so a
 release stops until `SKYNET_CURSOR_SDK_LICENCE_ACCEPTED` is `1`. Set it only after a person accepts the licence.
 
-The bundle leaves out these optional T3 packages, so these functions are off: `playwright-core` (browser preview in the
-server) and `speech-rule-engine` (reads mathematics aloud).
+The bundle leaves out one optional T3 package, `playwright-core`, so the browser preview in the server is off.
 
 ## Update every 2 to 4 weeks
 

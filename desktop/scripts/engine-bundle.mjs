@@ -46,6 +46,7 @@ const UNUSED = {
   "node-pty": /^(third_party|src)(\/|$)/,
   koffi: /^(doc|lib|vendor|cnoke\.cjs)(\/|$)|^src\/.*(\/abi|\.(cc|hh|inc|def|txt))$/,
   "onnxruntime-node": /^(script|lib)(\/|$)|\/libonnxruntime\.1\.\d+\.\d+\.dylib$/,
+  "speech-rule-engine": /^(bin|js|mjs)(\/|$)/,
   "@cursor/sdk": /^dist\/(esm|bundled)(\/|$)/,
   zod: /^src(\/|$)/,
 };
@@ -91,10 +92,11 @@ function externalPackages(t3, target) {
   const add = (from, ...names) => {
     for (const name of names) packages[name] = packageDir(from, name);
   };
-  add(server, "undici", "@ff-labs/fff-node", "node-pty", "koffi", "transcribe-cpp", "onnxruntime-node", "@breezystack/lamejs", "@cursor/sdk");
+  add(server, "undici", "@ff-labs/fff-node", "node-pty", "koffi", "transcribe-cpp", "onnxruntime-node", "@breezystack/lamejs", "speech-rule-engine", "@cursor/sdk");
   add(packages["@ff-labs/fff-node"], "ffi-rs");
   add(packages["node-pty"], "node-addon-api");
   add(packages["onnxruntime-node"], "onnxruntime-common");
+  add(packages["speech-rule-engine"], "@xmldom/xmldom", "commander", "wicked-good-xpath");
   add(packages["@cursor/sdk"], "@statsig/js-client", "zod");
   add(packages["@statsig/js-client"], "@statsig/client-core");
   for (const [name, native] of Object.entries(NATIVE_PACKAGES[target])) add(packages[name], native);
