@@ -264,6 +264,10 @@ test("the import guard runs before a move and before the account switch of a sen
     await assert.rejects(whole.turns.send(chatId, { messageId: "guard-early", text: "no" }), { code: "refused", message: /not confirmed/ });
     await assert.rejects(whole.handoff.start(chatId, "other-computer"), { code: "refused", reason: "import_unfinished" });
     await assert.rejects(whole.handoff.retry(chatId), { code: "refused", reason: "import_unfinished" });
+    // A move can still wait from before, when the chat was deleted and imported again under its old id.
+    await assert.rejects(whole.handoff.proceed(chatId, "start"), { code: "refused", reason: "import_unfinished" });
+    await assert.rejects(whole.handoff.proceed(chatId, "go"), { code: "refused", reason: "import_unfinished" });
+    assert.equal(await whole.handoff.proceed(chatId, "hold"), "over");
     assert.equal(calls.length, 0, "no account check and no message before the mode is safe");
     release.resolve();
     await until(async () => (await whole.threads.list()).find((entry) => entry.id === chatId)?.permissionMode === "approval-required", "safe");

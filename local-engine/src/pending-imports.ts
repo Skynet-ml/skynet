@@ -157,6 +157,11 @@ export class PendingImports {
         await this.check(chatId);
         return handoff.retry(chatId);
       },
+      // A move of a deleted chat can still wait when T3 imports that chat again under its old id.
+      proceed: async (chatId, step) => {
+        if (step === "start" || step === "go") await this.check(chatId);
+        return handoff.proceed(chatId, step);
+      },
     };
   }
 
