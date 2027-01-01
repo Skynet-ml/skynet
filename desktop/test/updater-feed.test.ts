@@ -112,6 +112,21 @@ describe("startUpdater", () => {
     expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, version: "1.2.3", checkedAt: expect.any(Number) });
   });
 
+  it("does not ask the feed when the policy turns the updates off, and tells the page who did it", async () => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    const shown = vi.fn();
+    onUpdateChange(shown);
+    await startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin", async () => ({ reason: "Acme manages the updates of this app", managedBy: "Acme" }));
+    checkForUpdate();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(currentUpdate()).toMatchObject({ state: { kind: "current" }, version: "1.2.3", managedBy: "Acme" });
+    expect(shown).toHaveBeenLastCalledWith(currentUpdate());
+    onUpdateChange(() => {});
+    await startUpdater(() => {}, "/nonexistent-resources", () => {}, "darwin", async () => ({ reason: "the policy cannot be used", managedBy: null }));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(currentUpdate()).toBeNull();
+  });
+
   it("waits for the user before it downloads a newer build", async () => {
     serveUpdate(() => new Response(null, { status: 500 }));
     await findUpdate();

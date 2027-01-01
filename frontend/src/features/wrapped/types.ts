@@ -14,6 +14,14 @@ export type WrappedTitle =
   | "free_agent"
   | "regular";
 
+/** One number of the user beside the median of other people. Shares are 0 to 1. */
+export interface Ranking {
+  stat: "agents" | "handoffs" | "minutes" | "busiest_day" | "night" | "early" | "weekend" | "phone";
+  value: number;
+  typical: number;
+  topPercent: number;
+}
+
 interface Named {
   /** The name of a model as the user knows it. */
   model: string;
@@ -46,6 +54,8 @@ export interface WrappedReport {
     restUsd: number;
     /** Spend in the last 30 days of the year summary. Missing when it is less than a dollar. */
     recentUsd?: number;
+    /** The place of `recentUsd` among other people. Only in the top 10%. */
+    topPercent?: number;
     peakDay?: { day: string; usd: number };
   };
   /** Tasks that one model handed to another, most first. */
@@ -67,5 +77,11 @@ export interface WrappedReport {
   longestChat?: { prompts: number; days: Array<{ day: string; prompts: number }> };
   /** The day on which agents worked more hours together than a day has. */
   workday?: { day: string; agentHours: number; chats: number[] };
+  /** The days of the comparisons with other people, both included. Only with a comparison. */
+  compared?: { from: string; to: string };
+  /** The places in the top 10%, rarest first. */
+  rankings?: Ranking[];
+  /** The share of people who started later, from 0 to 100. */
+  startedBeforePercent?: number;
   title: WrappedTitle;
 }

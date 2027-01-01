@@ -26,6 +26,22 @@ const CAPABILITIES: Readonly<Record<string, Capabilities>> = {
   fx: { steer: null, images: null, replySuggestions: null },
   acpRegistry: { steer: null, images: null, replySuggestions: null },
 };
+/**
+ * T3's rule for a model name in usage data (`listsVendorModels` in its `ProviderDimensions.ts`, not exported): only
+ * a complete list from the vendor itself is public. Behind a gateway, a cloud or an own address the owner picks the names.
+ */
+const VENDOR_SIGN_INS: Readonly<Record<string, (type: string | undefined) => boolean>> = {
+  cursor: () => true, grok: () => true, kiro: () => true, muse: () => true,
+  antigravity: (type) => type === "oauth-personal" || type === "gemini-api-key",
+  codex: (type) => type === "chatgpt" || type === "apiKey",
+  claudeAgent: (type) => type !== undefined && type !== "bedrock" && type !== "cloudProvider",
+};
+
+function hasPublicModels({ driver, auth, status, modelsIncomplete }: ServerProvider): boolean {
+  return status === "ready" && modelsIncomplete !== true && auth.endpoint === undefined && auth.endpointUnknown !== true
+    && auth.type !== "customEndpoint" && Object.hasOwn(VENDOR_SIGN_INS, driver) && VENDOR_SIGN_INS[driver]!(auth.type);
+}
+
 const UNKNOWN: Capabilities = { steer: null, images: null, replySuggestions: null };
 
 export function toModel(model: ServerProvider["models"][number]): ModelInfo {
@@ -68,6 +84,17 @@ export function createModels({ connection, shell }: Pick<Context, "connection" |
         needsUpdate: (provider.updateRequiredModels ?? []).map(({ slug, name, minVersion }) => ({ id: slug, name, minVersion })),
         models: provider.models.map(toModel),
       }));
+    },
+    async publicName(account, model) {
+      const all = await providers();
+      const driver = all.find((entry) => entry.instanceId === account)?.driver;
+      // The settings file can name any driver, so an unknown one is private too.
+      if (driver === undefined || !Object.hasOwn(CAPABILITIES, driver)) return "custom:unknown";
+      const leaf = model.slice(model.lastIndexOf("/") + 1);
+      const wanted = [model, leaf, leaf.replace(/-\d{8}$/u, ""), leaf.replace(/-(?:minimal|low|medium|high|xhigh|max)$/u, "")];
+      const match = all.filter((entry) => entry.driver === driver && hasPublicModels(entry)).flatMap((entry) => entry.models)
+        .find((entry) => !entry.isCustom && [entry.slug, ...(entry.aliases ?? [])].some((name) => wanted.includes(name)));
+      return match?.slug ?? `custom:${driver}`;
     },
     async preferences() {
       const { favorites, defaultModelSelection, fallbackModelSelection } = await connection.call(WS_METHODS.serverGetSettings, {});

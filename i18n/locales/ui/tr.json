@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "Temel",
   "telemetry.full": "Tam",
   "telemetry.hint_off": "Hiçbir şey gönderilmez.",
-  "telemetry.hint_minimal": "Kullandığınız CLI'ları ve modelleri, token sayısını, yanıtların ne kadar sürdüğünü ve bu bilgisayar için rastgele bir kodu içerirdi. Mesajlarınızı, yanıtları veya dosyalarınızı asla içermez.",
-  "telemetry.hint_full": "Özel olanlar dahil kullandığınız CLI'ları ve modelleri, token sayısını, yanıtların ne kadar sürdüğünü, hata raporlarını, hız verilerini ve bu bilgisayar için rastgele bir kodu içerirdi. Mesajlarınızı, yanıtları veya dosyalarınızı asla içermez.",
   "telemetry.confirm_title": "Kullanım verileri için bu seçim kaydedilsin mi?",
   "telemetry.confirm": "Kaydet",
   "telemetry.cancel": "İptal",

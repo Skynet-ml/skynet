@@ -350,7 +350,7 @@ void test("a policy that closes remote access takes the codes away and says who 
   assert.ok(text().includes("Laptop"));
 });
 
-void test("a policy without linked computers takes the whole section away", async () => {
+void test("a policy without linked computers says so, and leaves only the way to end a link", async () => {
   answers["managedPolicy/get"] = () => ({
     organization: "Acme",
     supportUrl: null,
@@ -358,8 +358,21 @@ void test("a policy without linked computers takes the whole section away", asyn
     limits: { linkedEnvironments: false },
     lockedSettings: [],
   });
-  await show();
-  assert.equal(text(), "");
+  const STRONG: LinkedComputer = { ...LAPTOP, access: "full-access" };
+  await open({ ...access, computers: [GUEST] }, [STRONG]);
+  assert.ok(text().includes("Acme does not allow linked computers."));
+  for (const name of ["Paste a code", "Create a code", "Chats on Laptop", "New chat"]) assert.equal(button(name), undefined, name);
+  assert.equal(document.querySelector("[role=switch]"), null);
+  assert.ok(button("Remove Studio"));
+  await press("Remove Laptop");
+  await press("Remove");
+  assert.deepEqual(called("computerLinks/disconnect"), [["env-a"]]);
+  // With no link left, the rows for links have nothing to do.
+  await act(async () => view.unmount());
+  view = createRoot(host);
+  await open(access, []);
+  assert.ok(text().includes("Acme does not allow linked computers."));
+  assert.ok(!text().includes("Linked computers"));
 });
 
 void test("a shared screen shows no computer, no code and no way to remove one", async () => {

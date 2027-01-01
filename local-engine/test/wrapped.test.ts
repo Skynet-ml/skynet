@@ -20,6 +20,7 @@ test("the parts of a full year keep their numbers and lose their chat ids", () =
     away: { startedAt: 1, endedAt: 9, agentHours: 2, spans: [{ threadId: "secret", startedAt: 1, endedAt: 5 }] },
     longestThread: { threadId: "secret", prompts: 12, days: [{ day: "2026-03-01", prompts: 12 }] },
     workday: { day: "2026-03-01", agentHours: 30, threads: [{ threadId: "secret", hours: 20 }, { threadId: "secret", hours: 10 }] },
+    comparedFrom: "2026-11-22", comparedTo: "2026-12-21", rankings: [],
   } as unknown as T3WrappedReport);
   assert.deepEqual(report, {
     year: 2026, prompts: 40, chatsDone: 7, daily: [{ day: "2026-03-01", prompts: 40 }], peakAgents: 3, title: "controller",
@@ -34,6 +35,28 @@ test("the parts of a full year keep their numbers and lose their chat ids", () =
     workday: { day: "2026-03-01", agentHours: 30, chats: [20, 10] },
   });
   assert.ok(!JSON.stringify(report).includes("secret"));
+});
+
+test("the places among other people come with the compared days", async () => {
+  // 60 prompts after midnight, two days after the first compared day.
+  const at = Date.parse("2026-11-24T01:00:00.000Z");
+  const prompts = Array.from({ length: 60 }, (_, i) => ({ t: 0, at: at + i * 60_000, f: "claude", m: 0 }));
+  const connection = { call: async (tag: string) => {
+    if (tag === WS_METHODS.serverGetWrappedHistory) return { ...history, prompts, spend: { since: at, items: [] } };
+    throw new Error("no");
+  } };
+  const report = await createWrapped({ connection } as unknown as Context).read("UTC");
+  assert.deepEqual(report.compared, { from: "2026-11-22", to: "2026-12-21" });
+  const night = report.rankings?.find(({ stat }) => stat === "night");
+  assert.equal(night?.value, 1);
+  assert.ok(night.topPercent <= 10 && night.typical < 1);
+  assert.equal(report.title, "night_shift");
+
+  const spend = { since: "2026-01-02", totalUsd: 5, models: [], restUsd: 5, recentUsd: 5, topPercent: 0.4 };
+  const placed = toReport({ daily: [], rankings: [], title: "regular", comparedFrom: "a", comparedTo: "b", startedBeforePercent: 75, spend } as unknown as T3WrappedReport);
+  assert.equal(placed.startedBeforePercent, 75);
+  assert.equal(placed.spend?.topPercent, 0.4);
+  assert.deepEqual(placed.compared, { from: "a", to: "b" });
 });
 
 test("a failed read stays a failure", async () => {

@@ -7167,8 +7167,6 @@
   "telemetry.minimal": "基本",
   "telemetry.full": "すべて",
   "telemetry.hint_off": "何も送信されません。",
-  "telemetry.hint_minimal": "使用する CLI とモデル、トークン数、回答にかかった時間、このコンピューターのランダムなコードが含まれることになります。メッセージ、回答、ファイルは決して含まれません。",
-  "telemetry.hint_full": "使用する CLI とモデル（カスタムも含む）、トークン数、回答にかかった時間、エラーレポート、速度データ、このコンピューターのランダムなコードが含まれることになります。メッセージ、回答、ファイルは決して含まれません。",
   "telemetry.confirm_title": "使用状況データについてのこの選択を保存しますか？",
   "telemetry.confirm": "保存",
   "telemetry.cancel": "キャンセル",

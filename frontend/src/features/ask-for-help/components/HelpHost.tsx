@@ -7,9 +7,11 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
+import { knownEngineChat } from "@/features/local-engine/chats";
+import { providerOfEngineAccount } from "@/features/local-runtime";
 import { helpPrompt, readHelpAttachments } from "../lib/attachments";
 import { onOpenHelp } from "../lib/open-help";
-import { sendFeedback } from "../lib/send-feedback";
+import { sendFeedback, sendToMaker } from "../lib/send-feedback";
 import type { HelpAttachment, HelpKind, SendState } from "../types";
 import { HelpDialog } from "./HelpDialog";
 
@@ -22,7 +24,7 @@ export function HelpHost() {
   const wantsNewChat = useSearchParams().get("new") === "1";
   const activeChatId = useGeneralistPanelStateOptional()?.activeChatId ?? null;
   const openChat = pathname === "/chat" ? activeChatId : null;
-  const [opened, setOpened] = useState<{ kind: HelpKind; items: HelpAttachment[] } | null>(null);
+  const [opened, setOpened] = useState<{ kind: HelpKind; items: HelpAttachment[]; codexChat: string | null } | null>(null);
   const [send, setSend] = useState<SendState>(IDLE);
   const request = useRef<AbortController | null>(null);
 
@@ -30,10 +32,11 @@ export function HelpHost() {
     let current = 0;
     const off = onOpenHelp((kind) => {
       const mine = ++current;
-      void readHelpAttachments(openChat).then((items) => {
+      void readHelpAttachments(openChat, kind).then((items) => {
         if (mine !== current) return;
         setSend(IDLE);
-        setOpened({ kind, items });
+        const account = openChat && knownEngineChat(openChat)?.model.account;
+        setOpened({ kind, items, codexChat: account && providerOfEngineAccount(account) === "codex-cli" ? openChat : null });
       });
     });
     return () => {
@@ -61,7 +64,7 @@ export function HelpHost() {
     setOpened(null);
   };
 
-  const submit = (kind: HelpKind, message: string, ids: string[]) => {
+  const submit = (kind: HelpKind, message: string, ids: string[], toMaker: boolean) => {
     const items = (opened?.items ?? []).filter((item) => ids.includes(item.id));
     if (kind === "agent") {
       waiting.current = { prompt: helpPrompt(message, items), linked: false };
@@ -72,7 +75,11 @@ export function HelpHost() {
     const mine = new AbortController();
     request.current = mine;
     setSend({ status: "sending" });
-    void sendFeedback(message, items, mine.signal).then((result) => result && setSend(result));
+    const sent =
+      toMaker && opened?.codexChat
+        ? sendToMaker(opened.codexChat, message)
+        : sendFeedback(message, items, mine.signal);
+    void sent.then((result) => result && !mine.signal.aborted && setSend(result));
   };
 
   return (
@@ -80,6 +87,7 @@ export function HelpHost() {
       kind={opened?.kind ?? null}
       attachments={opened?.items ?? []}
       send={send}
+      canSendToMaker={Boolean(opened?.codexChat)}
       onOpenChange={(open) => !open && close()}
       onSubmit={submit}
     />

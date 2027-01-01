@@ -36,6 +36,55 @@
             "kind": "chat",
             "status": "created",
             "target_chat_id": "c-new"
+          },
+          {
+            "id": "r4",
+            "chat_id": "c-requests",
+            "kind": "feedback",
+            "status": "pending",
+            "answerable": true,
+            "report": {
+              "kind": "bug",
+              "subject": "create_threads",
+              "expected": "One chat.",
+              "actual": "Two chats.",
+              "workaround": "None.",
+              "outline": {
+                "truncated": false,
+                "steps": [
+                  {
+                    "turn": 1,
+                    "type": "user",
+                    "length": 17
+                  },
+                  {
+                    "turn": 1,
+                    "type": "tool",
+                    "tool": "create_threads",
+                    "outcome": "ok",
+                    "duration_ms": 40
+                  }
+                ]
+              },
+              "conversation": {
+                "truncated": false,
+                "steps": [
+                  {
+                    "turn": 1,
+                    "type": "user",
+                    "length": 17,
+                    "text": "Read the forecast"
+                  },
+                  {
+                    "turn": 1,
+                    "type": "tool",
+                    "tool": "create_threads",
+                    "outcome": "ok",
+                    "duration_ms": 40
+                  }
+                ]
+              }
+            }
           }
         ],
         "notices": [

@@ -12,7 +12,7 @@ export interface FakeAccounts {
   /** The path of the fake vendor CLI. */
   readonly cli: string;
   /** Gives an account's folder a sign-in and a used percentage, and returns the folder. */
-  folder(name: string, state?: { email?: string; used?: number; credits?: number }): string;
+  folder(name: string, state?: { email?: string; used?: number; credits?: number; answers?: boolean }): string;
   stop(): Promise<void>;
 }
 

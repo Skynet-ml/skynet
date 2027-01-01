@@ -396,3 +396,17 @@ test("only a CLI that T3 downloaded itself can be removed", async () => {
   assert.equal(existsSync(join(fake.baseDir, OWN_CODEX)), false);
   assert.equal(await providers.canRemoveInstall("codex_own"), false);
 });
+
+test("a report to the maker of the CLI goes through the CLI, with the logs of that chat", async () => {
+  const folder = fake.folder("maker", { email: "maker@example.invalid", answers: true });
+  await codex("codex_maker", folder);
+  await checked("codex_maker", "signed_in");
+  await fake.chat.threads.create({ id: "maker", folder: fake.project, title: "maker", model: { account: "codex_maker", model: "fake-model" }, permissionMode: "full-access" });
+  const view = watch(fake.chat, "maker");
+  await fake.chat.turns.send("maker", { messageId: "maker-1", text: "hi" });
+  await view.frame("turn_end");
+  assert.ok(!existsSync(join(folder, "uploads.log")), "nothing goes out before the user asks");
+  assert.deepEqual(await fake.chat.requests.sendToMaker("maker", "It is slow."), { id: "feedback-1" });
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, "uploads.log"), "utf8")), { classification: "bug", includeLogs: true, reason: "It is slow.", threadId: "native-thread" });
+  view.stop();
+});

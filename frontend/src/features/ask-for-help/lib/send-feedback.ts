@@ -1,3 +1,4 @@
+import { engineCall, EngineError } from "@/features/local-engine";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { apiPath } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
@@ -40,5 +41,21 @@ export async function sendFeedback(
     return { status: "failed", reason: failure(res.status, typeof body?.code === "string" ? body.code : "") };
   } catch {
     return signal.aborted ? null : { status: "failed", reason: msg("ask_for_help.failed_unreachable") };
+  }
+}
+
+/** Ask Codex to send a report with the logs of the chat to OpenAI. */
+export async function sendToMaker(chatId: string, reason: string): Promise<SendState> {
+  try {
+    const { id } = await engineCall<{ id: string }>("requests", "sendToMaker", chatId, reason);
+    return { status: "sent", reference: id };
+  } catch (error) {
+    const why = error instanceof EngineError ? error.reason : undefined;
+    return {
+      status: "failed",
+      reason: msg(
+        why === "no_session" || why === "session_ended" ? "ask_for_help.maker_no_session" : "ask_for_help.maker_failed",
+      ),
+    };
   }
 }

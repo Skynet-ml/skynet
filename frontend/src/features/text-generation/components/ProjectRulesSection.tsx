@@ -9,6 +9,7 @@ import { PROJECT_RULES_CHANGED_EVENT } from "@/features/local-runtime";
 import { CHAT_MODE_LABEL, CHAT_MODES } from "@/shared/lib/chat-mode";
 import { msg } from "@/shared/lib/messages";
 import {
+  ArrowClockwise,
   BookOpenText,
   CheckCircle,
   CloudArrowDown,
@@ -128,6 +129,15 @@ function ProjectRulesRows({ folder }: { folder: string }) {
             { value: "turn", label: msg("settings.chat.streaming.turn") },
           ]}
           onChange={(responseStreaming) => set({ responseStreaming })}
+        />
+      </RuleRow>
+      <RuleRow rules={["continueAfterRestart"]} name={msg("settings.chat.continue")} project={project}>
+        <PrefSwitch
+          icon={ArrowClockwise}
+          label={msg("settings.chat.continue")}
+          description={msg("settings.chat.continue.description")}
+          checked={rules.continueAfterRestart}
+          onChange={(continueAfterRestart) => set({ continueAfterRestart })}
         />
       </RuleRow>
       <RuleRow rules={["startFromRemote"]} name={msg("agent.worktree.from_origin")} project={project}>

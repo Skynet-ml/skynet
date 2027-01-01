@@ -69,6 +69,8 @@ _LARGEST_COUNT = 2**53 - 1
 _MOST_PROFILES = 24
 _LONGEST_PROFILE_NAME = 48
 _LONGEST_SKILL_NAME = 200
+# The same as the longest message of Skynet's own feedback form.
+_LONGEST_REASON = 8_000
 _MOST_SERVER_ROWS = 500
 _PROFILE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _COLOR = re.compile(r"#[0-9a-fA-F]{6}")
@@ -509,6 +511,16 @@ def check_arguments(group: str, method: str, args: list[Any]) -> None:
             return
         case "requests", "saveSecret", [chat_id, request_id, values] if (
             _are_ids(chat_id) and _is_request_id(request_id) and _are_secrets(values)
+        ):
+            return
+        case "requests", "closeReport", [chat_id, request_id, "send" | "decline"] if (
+            _are_ids(chat_id) and _is_request_id(request_id)
+        ):
+            return
+        case "requests", "sendToMaker", [chat_id] | [chat_id, None] if _are_ids(chat_id):
+            return
+        case "requests", "sendToMaker", [chat_id, str(reason)] if (
+            _are_ids(chat_id) and len(reason) <= _LONGEST_REASON
         ):
             return
         case "providers", "setColor", [account, None] if _are_ids(account):

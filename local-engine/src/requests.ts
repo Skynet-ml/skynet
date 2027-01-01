@@ -1,4 +1,4 @@
-/** The user's answers to what an agent asks for in the chat: a secret, a link to a computer, a move of the chat. */
+/** The user's answers to what an agent asks for in the chat: a secret, a link to a computer, a move of the chat, a report. */
 import { readAgentRequest, type AgentRequest } from "./agent-request.ts";
 import type { Context } from "./context.ts";
 import { id, WS_METHODS } from "./t3.ts";
@@ -57,6 +57,24 @@ export function createRequests(context: Context): RequestsApi {
 
     declineHandoff: (chatId, requestId) =>
       answered(chatId, requestId, () => connection.call(WS_METHODS.threadHandoffCancel, { threadId: id<never>(chatId), turnItemId: id<never>(requestId) })),
+
+    closeReport: (chatId, requestId, answer) =>
+      answered(chatId, requestId, () =>
+        connection.call(WS_METHODS.agentFeedbackAnswerRequest, { threadId: id<never>(chatId), turnItemId: id<never>(requestId), answer })),
+
+    async sendToMaker(chatId, reason) {
+      try {
+        const { feedbackId } = await connection.call(WS_METHODS.providerUploadFeedback, { threadId: id<never>(chatId), ...(reason ? { reason } : {}) });
+        return { id: feedbackId };
+      } catch (error) {
+        // T3 gives one error for every case, and only its raw English cause tells them apart.
+        const { cause } = ((error as Error).cause ?? {}) as { readonly cause?: unknown };
+        const text = typeof cause === "string" ? cause : "";
+        const reason = /^No provider session/.test(text) ? "no_session" : /no longer running/.test(text) ? "session_ended" : /does not support/.test(text) ? "not_supported" : undefined;
+        if (!(error instanceof LocalChatError) || !reason) throw error;
+        throw new LocalChatError(reason === "not_supported" ? "unsupported" : "refused", error.message, { reason });
+      }
+    },
   };
 }
 

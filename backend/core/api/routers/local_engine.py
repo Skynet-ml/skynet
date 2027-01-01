@@ -53,6 +53,7 @@ from ...local.t3.text_rules import check_text_rules
 from ...local.t3.tools import get_chat_tools, tool_server_for
 from ...local.t3.turns import EngineTurn, start_turn
 from ...local.t3.upkeep import check_upkeep
+from ...local.t3.usage_data import get_usage_data
 from ...local.t3.visuals import check_visual
 from ...local.t3.workflows import check_workflow
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -189,6 +190,7 @@ _CALLS = {
         "setUsageAccess",
     },
     "usage": {"limits", "accounts", "context", "redeemReset", "prices", "setPrice", "setName"},
+    "usageSources": {"list", "refresh", "save", "setEnabled", "remove", "redeemReset"},
     "keepAwake": {"activity", "setActivity", "seen", "lastFreeze", "load"},
     "storage": {"cleanup", "changeCleanup", "runCleanup", "lastCleanup", "database", "shrinkDatabase"},
     "suggestions": {"enabled"},
@@ -272,6 +274,8 @@ _CALLS = {
         "useLinked",
         "declineLink",
         "declineHandoff",
+        "closeReport",
+        "sendToMaker",
     },
     "browser": {"stopServer", "agentAccess", "setAgentAccess", "report", "clearProfile"},
     "homeWidgets": {"track", "refresh", "ask", "edit", "dismiss", "remove"},
@@ -427,7 +431,7 @@ _CALLS = {
 }
 _Opened = AbstractAsyncContextManager[AsyncIterator[dict[str, Any]]]
 _STREAMS: dict[tuple[str, str], Callable[..., _Opened]] = {
-    ("stream", "open"): lambda client, chat_id: client.stream(chat_id),
+    ("stream", "open"): lambda client, chat_id: get_usage_data().watched(client.stream(chat_id)),
     ("threads", "watch"): lambda client: client.watch("threads"),
     ("providers", "watch"): lambda client: client.watch("providers"),
     ("worktrees", "watchSetup"): lambda client, chat_id: client.watch("worktrees", chat_id),

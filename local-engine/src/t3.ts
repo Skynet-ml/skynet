@@ -111,6 +111,7 @@ export { canSetMcpStartup, isAgentMcpServerInT3 } from "@t3tools/client-runtime/
 export { suggestMcpServerName } from "@t3tools/contracts/agentTools";
 export { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 export { secretForUrlOrSaved } from "@t3tools/client-runtime/secret-request";
+export { usageSourceId, usageSourceKeyProblem, usageSourceName, usageSourceUrlProblem, usageSourceWithUrl } from "@t3tools/client-runtime/usage-sources";
 export { presentThreadShell } from "@t3tools/client-runtime/state/models";
 export { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
 export {

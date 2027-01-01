@@ -26,11 +26,14 @@ const statusText = ({ status }: SshComputer) =>
 /** The computers that Skynet reaches by SSH, the Linux systems in WSL, and the ways to add one. */
 export function SshComputers({
   ssh,
+  refused,
   looks,
   onRemove,
   actions,
 }: {
   ssh: Ssh;
+  /** The organization allows no links: only the way to end one stays. */
+  refused: boolean;
   looks: Readonly<Record<string, { kind?: ComputerKind; name?: string } | undefined>>;
   onRemove: (computer: SshComputer) => void;
   /** What else the person can do with a connected computer. */
@@ -39,10 +42,14 @@ export function SshComputers({
   const { state, failed, retry, reconnect } = ssh;
   return (
     <>
-      <SettingsRow icon={Desktop} label={msg("computer_links.ssh.title")} description={msg("computer_links.ssh.hint")}>
-        {state && <SshAddDialog ssh={ssh} adding={state.adding?.wsl ? null : state.adding} covered={state.prompt !== null} />}
-      </SettingsRow>
-      {state && <WslAdd ssh={ssh} adding={state.adding?.wsl ? state.adding : null} />}
+      {(!refused || (state?.computers.length ?? 0) > 0) && (
+        <SettingsRow icon={Desktop} label={msg("computer_links.ssh.title")} description={msg("computer_links.ssh.hint")}>
+          {state && !refused && (
+            <SshAddDialog ssh={ssh} adding={state.adding?.wsl ? null : state.adding} covered={state.prompt !== null} />
+          )}
+        </SettingsRow>
+      )}
+      {state && !refused && <WslAdd ssh={ssh} adding={state.adding?.wsl ? state.adding : null} />}
       {failed && (
         <InlineErrorRow
           message={msg("computer_links.load_failed")}
@@ -66,7 +73,7 @@ export function SshComputers({
                   onRemove={() => onRemove({ ...computer, name })}
                 >
                   {computer.status === "connected" && actions(computer)}
-                  {(computer.status === "offline" || computer.status === "needs_password") && (
+                  {!refused && (computer.status === "offline" || computer.status === "needs_password") && (
                     <Button
                       size="sm"
                       variant="ghost"

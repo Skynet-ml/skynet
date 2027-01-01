@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { WrappedReport } from "../types.ts";
-import { familyStory, monthlyPace, shownFamilies, slidesOf } from "./slides.ts";
+import { bestRanking, familyStory, monthlyPace, shownFamilies, slidesOf } from "./slides.ts";
 
 const small: WrappedReport = {
   year: 2026,
@@ -58,4 +58,13 @@ test("the family story counts the leaders and the switches", () => {
   assert.equal(familyStory([part({ other: 0.6, claude: 0.4 })]), null);
   assert.equal(familyStory([part(null)]), null);
   assert.deepEqual(slidesOf({ ...small, families: year }).slice(0, 2), ["start", "families"]);
+});
+
+test("the title slide has the first place, and the ranking slide the next one", () => {
+  const place = (stat: "night" | "agents" | "phone") => ({ stat, value: 1, typical: 0, topPercent: 5 });
+  assert.equal(bestRanking({ ...small, rankings: [place("night")] }), undefined);
+  const placed = { ...small, peakAgents: 9, rankings: [place("night"), place("agents"), place("phone")] };
+  assert.equal(bestRanking(placed)?.stat, "phone");
+  const workday = { day: "2026-03-01", agentHours: 30, chats: [30] };
+  assert.deepEqual(slidesOf({ ...placed, workday }), ["start", "ranking", "agents", "workday", "title", "finale"]);
 });

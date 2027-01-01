@@ -1,7 +1,7 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
-import { allowsCookieImport, POLICY_FILE, POLICY_PROFILE, type PolicyMachine, readManagedPolicy } from "../src/main/managed-policy";
+import { allowsCookieImport, POLICY_FILE, POLICY_PROFILE, type PolicyMachine, readManagedPolicy, updatesOff } from "../src/main/managed-policy";
 
 const URL_ = "https://policy.example.com/t3.jwt";
 const SAVED = "/data/managed-policy.jwt";
@@ -117,5 +117,16 @@ describe("the managed policy of this computer", () => {
 
   it("ignores an unreadable key beside a good one", async () => {
     expect(await allowed(remote({ publicKeys: ["broken", pem] }), () => new Response(token(base)))).toBe(true);
+  });
+
+  it("turns the updates off only for the mode off, and for a policy that cannot be used", async () => {
+    const off = (files: Record<string, string>, answer?: () => Response) => updatesOff(readManagedPolicy(machine(files, answer)));
+    const updates = (mode: string) => ({ ...base, limits: { updates: { mode } } });
+    expect(await off({})).toBeNull();
+    expect(await off(file(denied))).toBeNull();
+    expect(await off(file(updates("auto")))).toBeNull();
+    expect(await off(file(updates("off")))).toEqual({ reason: "Example Corp manages the updates of this app", managedBy: "Example Corp" });
+    expect(await off(remote(), () => new Response(token(updates("off"))))).toMatchObject({ managedBy: "Example Corp" });
+    expect(await off(file(updates("never")))).toMatchObject({ reason: expect.stringContaining("cannot be used"), managedBy: null });
   });
 });
