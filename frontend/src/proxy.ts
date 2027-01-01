@@ -5,19 +5,31 @@ import {
   type NextRequest,
 } from "next/server";
 import { auth } from "@/shared/lib/auth";
-import { proxyRoute } from "@/shared/lib/proxy-route";
+import { isPairedRequest, pairedRoute, proxyRoute } from "@/shared/lib/proxy-route";
 
 // ``auth`` runs as the proxy itself when called with the request, as the old
 // ``export default auth`` did; its typings declare only the wrapper forms.
 const authProxy = auth as unknown as NextMiddleware;
 
 export default function proxy(request: NextRequest, event: NextFetchEvent) {
-  switch (proxyRoute(
-      request.headers.get("host"),
-      request.nextUrl.pathname,
-      process.env,
-      request.nextUrl.search,
-    )) {
+  const route = proxyRoute(
+    request.headers.get("host"),
+    request.nextUrl.pathname,
+    process.env,
+    request.nextUrl.search,
+  );
+  if (route !== "refuse" && isPairedRequest(request.headers)) {
+    switch (pairedRoute(request.nextUrl.pathname)) {
+      case "refuse":
+        return new NextResponse("Forbidden", { status: 403 });
+      case "home":
+        // A relative address: this server does not know the address of the browser.
+        return new NextResponse(null, { status: 307, headers: { location: "/" } });
+      case "pass":
+        return passThrough(request);
+    }
+  }
+  switch (route) {
     case "refuse":
       return new NextResponse("Forbidden", { status: 403 });
     case "pass":

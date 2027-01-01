@@ -194,7 +194,7 @@ async function mounted(from: Partial<PhoneAccessState>, body: () => Promise<void
 void test("the network opens only after the confirmation, and a phone can pair only then", () =>
   mounted({}, async () => {
     assert.equal(toggle(0).getAttribute("aria-checked"), "false");
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     await flip(0);
     assert.deepEqual(calls, []);
     assert.match(text(), /Turn on network access\?/);
@@ -202,7 +202,7 @@ void test("the network opens only after the confirmation, and a phone can pair o
     assert.deepEqual(calls, [{ path: "setNetworkAccess", args: [true] }]);
     await tell({ network: true, addresses: [LAN] });
     assert.equal(toggle(0).getAttribute("aria-checked"), "true");
-    assert.ok(button("Pair a phone"));
+    assert.ok(button("Pair a device"));
   }));
 
 void test("a refused change keeps the switch and the dialog", () =>
@@ -228,7 +228,7 @@ void test("Tailscale sends its port, and a silent Tailscale says what to check",
 
 void test("the pairing code shows as a QR code, is never written out, and the dialog closes when a phone uses it", () =>
   mounted({ network: true, addresses: [LAN, TAIL] }, async () => {
-    await click("Pair a phone");
+    await click("Pair a device");
     assert.deepEqual(calls, [{ path: "createLink", args: [{ address: LAN.url }] }]);
     assert.ok(document.querySelector('[role="dialog"] svg'));
     assert.ok(!document.body.innerHTML.includes(SECRET));
@@ -250,7 +250,7 @@ void test("an expired code goes away and a new one is one click away", async () 
   linkLife = 30;
   try {
     await mounted({ network: true, addresses: [LAN] }, async () => {
-      await click("Pair a phone");
+      await click("Pair a device");
       await settle(60);
       assert.match(text(), /The code expired/);
       assert.equal(document.querySelector('[role="dialog"] svg[height="200"]'), null);
@@ -296,7 +296,7 @@ void test("a shared screen names no device and cannot remove or pair one", () =>
     React.act(() => setDevicePrefs({ coverPrivate: true }));
     assert.doesNotMatch(text(), /My phone/);
     assert.equal(button("Remove My phone"), undefined);
-    assert.equal(button("Pair a phone"), undefined);
+    assert.equal(button("Pair a device"), undefined);
     React.act(() => setDevicePrefs({ coverPrivate: false }));
     assert.match(text(), /My phone/);
   }));

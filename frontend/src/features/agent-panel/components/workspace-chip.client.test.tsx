@@ -110,6 +110,7 @@ function Controlled({
  * Args:
  *   bridge: The desktop bridge; none is a plain browser.
  *   localMode: Whether the page is the local app; false is the web app.
+ *   paired: Whether the page is open in a browser that used a pairing link.
  *   allowFolder: False for a chat on the web account.
  *   start: The workspace that the chat has at first.
  */
@@ -117,11 +118,12 @@ async function mount(
   bridge: Bridge | undefined,
   {
     localMode = true,
+    paired = false,
     allowFolder = true,
     start = null,
-  }: { localMode?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
+  }: { localMode?: boolean; paired?: boolean; allowFolder?: boolean; start?: ChatWorkspace | null } = {},
 ) {
-  win.__APP_ENV__ = localMode ? { localMode } : {};
+  win.__APP_ENV__ = { ...(localMode && { localMode }), ...(paired && { paired, apiUrl: "/_api" }) };
   win.skynetDesktop = bridge;
   const sent: Array<ChatWorkspace | null> = [];
   const container = document.createElement("div");
@@ -151,6 +153,18 @@ void test("a browser without the desktop bridge offers no folder", async () => {
   try {
     assert.ok(view.item("Choose repository…"), "the menu did not open");
     assert.equal(view.item("Open folder…"), undefined);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("a paired browser offers the folders that the computer used, and no folder window", async () => {
+  const start: ChatWorkspace = { provider: "local", repository: null, path: "/Users/me/projects/ranker" };
+  const view = await mount(undefined, { paired: true, start });
+  try {
+    assert.ok(view.item("ranker"));
+    assert.match(document.body.textContent ?? "", /choose it in Skynet on the computer itself/);
+    for (const label of ["Open folder…", "Clone repository…"]) assert.equal(view.item(label), undefined, label);
   } finally {
     await view.unmount();
   }

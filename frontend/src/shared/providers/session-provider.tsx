@@ -11,8 +11,12 @@ import * as React from "react";
 import { askSession } from "@/shared/lib/ask-session";
 import { endSession } from "@/shared/lib/end-session";
 import { setApiAuthAccount, setApiAuthToken, setApiAuthTokenRefresher } from "@/shared/lib/api";
+import { completeInsecurePage } from "@/shared/lib/insecure-page";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { ACCOUNT_MISSING_EVENT, signOutOnce } from "@/shared/lib/account-missing";
+
+// Before the first render, because components make ids while they render.
+if (typeof window !== "undefined") completeInsecurePage();
 
 type SessionProviderProps = ComponentProps<typeof NextAuthSessionProvider>;
 

@@ -26,7 +26,7 @@ import { DiffColorStyle } from "@/shared/ui/repo-files/diff-style";
 import { PlaceholderTabFill } from "@/shared/ui/placeholder-tab-fill";
 import { msg } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
-import { getServerRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-env";
+import { getServerRuntimeEnv, pairedRuntimeEnv, serializeRuntimeEnv } from "@/shared/lib/runtime-env";
 import { dirForLocale, type Locale } from "@/shared/lib/locale";
 import { serializeLocale, setServerLocale } from "@/shared/lib/runtime-locale";
 import { getPublishedCatalog, setServerMessages } from "@/shared/lib/runtime-messages";
@@ -38,7 +38,8 @@ import { COLOR_THEME_INIT_SCRIPT } from "@/shared/lib/color-theme";
 import { DEVICE_PREFS_INIT_SCRIPT } from "@/shared/lib/device-prefs-script";
 import { CUSTOM_THEME_INIT_SCRIPT } from "@/shared/lib/custom-theme";
 import { LEGACY_NAMES_SCRIPT } from "@/shared/lib/legacy-names";
-import { auth } from "@/shared/lib/auth";
+import { auth, pairedSession } from "@/shared/lib/auth";
+import { isPairedRequest } from "@/shared/lib/proxy-route";
 import "react-loading-skeleton/dist/skeleton.css";
 import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
@@ -139,7 +140,9 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
-  const session = await auth();
+  const requestHeaders = await headers();
+  const paired = isPairedRequest(requestHeaders);
+  const session = await (paired ? pairedSession() : auth());
   const locale = await resolveRequestLocale();
   setServerLocale(locale);
   setServerMessages(await resolveActiveCatalog(), locale);
@@ -157,10 +160,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   preload("/fonts/onest-latin-wght-normal.woff2", fontPreload);
   preload("/fonts/geist-latin-wght-normal.woff2", fontPreload);
   const messagesSrc = process.env.NODE_ENV === "development" ? null : messagesScript(locale).src;
-  const runtimeEnv = getServerRuntimeEnv();
+  const runtimeEnv = paired ? pairedRuntimeEnv(getServerRuntimeEnv()) : getServerRuntimeEnv();
   // First-paint guess for the phone shell; the client re-derives it from the
   // viewport after mount (see DeviceClassProvider).
-  const requestHeaders = await headers();
   const deviceClass = deviceClassFromRequest(
     requestHeaders.get("user-agent"),
     requestHeaders.get("sec-ch-ua-mobile"),

@@ -35,7 +35,7 @@ import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { isLocalMode, isPairedBrowser } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
@@ -149,7 +149,12 @@ export function WorkspaceChip({
   } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
-  React.useEffect(() => setBridge(desktopFolderBridge()), []);
+  // A paired browser has no folder window: it takes the folders that the computer used before.
+  const [paired, setPaired] = React.useState(false);
+  React.useEffect(() => {
+    setBridge(desktopFolderBridge());
+    setPaired(isPairedBrowser());
+  }, []);
 
   const engineOn = useEngineOn();
   // The Linux systems in WSL whose engine is on. Only the open menu follows them.
@@ -214,7 +219,7 @@ export function WorkspaceChip({
   const shownBranches = useBranches(repository);
   const currentBranch = value?.branch || shownBranches?.main || null;
 
-  const folders = allowFolder && bridge;
+  const folders = allowFolder && (bridge || paired);
   // Only the open menu reads the chats.
   const recent = menuOpen ? recentWorkspaces(chats, value, folders) : [];
   const localRecent = recent.filter((w) => w.provider === "local");
@@ -307,6 +312,15 @@ export function WorkspaceChip({
                 <>
                   {sectionLabel(msg("agent.workspace.folders"))}
                   {localRecent.map(recentItem)}
+                  {!bridge && (
+                    <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
+                      {msg("agent.workspace.folder_on_computer")}
+                    </p>
+                  )}
+                </>
+              )}
+              {folders && bridge && (
+                <>
                   <button
                     type="button"
                     onClick={() => void pickFolder()}

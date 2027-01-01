@@ -1410,6 +1410,7 @@ export type MessageKey =
   | "agent.workspace.environment.title_new"
   | "agent.workspace.environment.variables"
   | "agent.workspace.environment.variables_hint"
+  | "agent.workspace.folder_on_computer"
   | "agent.workspace.folders"
   | "agent.workspace.linux_new_chat"
   | "agent.workspace.menu_label"
