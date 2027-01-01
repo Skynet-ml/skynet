@@ -107,6 +107,44 @@ export function createModels({ connection, shell }: Pick<Context, "connection" |
     async setFavorite(account, model, favorite) {
       await connection.call(WS_METHODS.serverUpdateSettings, { patch: { setModelFavorites: [{ provider: id(account), model, favorite }] } });
     },
+    async lists() {
+      const { favorites, providerModelPreferences } = await connection.call(WS_METHODS.serverGetSettings, {});
+      return {
+        favorites: favorites?.map(({ provider, model }) => ({ account: provider, model })) ?? null,
+        accounts: providerModelPreferences
+          ? Object.entries(providerModelPreferences).map(([account, { hiddenModels, modelOrder }]) => ({ account, hidden: hiddenModels, order: modelOrder }))
+          : null,
+      };
+    },
+    async setLists(account, { favorites, hidden, order }) {
+      const provider = id<never>(account);
+      const now = await connection.call(WS_METHODS.serverGetSettings, {});
+      // T3 changes one model at a time, so that two clients do not undo each other.
+      const changes = (old: readonly string[], next: readonly string[]) => [
+        ...old.filter((model) => !next.includes(model)).map((model) => ({ provider, model, on: false })),
+        ...next.filter((model) => !old.includes(model)).map((model) => ({ provider, model, on: true })),
+      ];
+      const starred = (now.favorites ?? []).filter((favorite) => favorite.provider === account).map(({ model }) => model);
+      const patch = {
+        ...(favorites ? { setModelFavorites: changes(starred, favorites).map(({ on, ...model }) => ({ ...model, favorite: on })) } : {}),
+        ...(hidden ? { setModelsHidden: changes(now.providerModelPreferences?.[provider]?.hiddenModels ?? [], hidden).map(({ on, ...model }) => ({ ...model, hidden: on })) } : {}),
+        ...(order ? { setProviderModelOrder: { provider, modelOrder: order } } : {}),
+      };
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch });
+    },
+    async copyLists(lists) {
+      const favorites = lists.flatMap(({ account, favorites: models }) => models.map((model) => ({ provider: id<never>(account), model })));
+      const preferences = lists.filter(({ hidden, order }) => hidden.length > 0 || order.length > 0);
+      // An empty list would count as the user's choice and stop a later copy (`serverSettings.ts:865`).
+      const migrateModelPreferences = {
+        ...(favorites.length > 0 ? { favorites } : {}),
+        ...(preferences.length > 0
+          ? { providerModelPreferences: Object.fromEntries(preferences.map(({ account, hidden, order }) => [account, { hiddenModels: hidden, modelOrder: order }])) }
+          : {}),
+      };
+      if (Object.keys(migrateModelPreferences).length === 0) return;
+      await connection.call(WS_METHODS.serverUpdateSettings, { patch: { migrateModelPreferences } });
+    },
     async setDefault(model) {
       await connection.call(WS_METHODS.serverUpdateSettings, { patch: { defaultModelSelection: model ? toModelSelection(model) : null } });
     },

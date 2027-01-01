@@ -4,7 +4,7 @@
  * - `POST /v1/<group>/<method>`: JSON array of arguments in, `{"result"}` or `{"error"}` out.
  * - `GET /v1/stream/<chatId>`: one ChatUpdate per line.
  *   `POST /v1/stream/loadEarlier` with `[chatId]` adds older turns to the open streams of that chat, as a new snapshot line.
- * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks/<chatId>`: `{"type":"value","value"}` lines.
+ * - `GET /v1/watch/threads|clones|providers|schedules|devices|phoneAccess|outsideApps|connect|sshComputers|projectCopies|homeWidgets|agentTheme|browserServers|connection`, `GET /v1/watch/worktrees|suggestions|handoff|movedChat|guestLinks/<chatId>`, `install/<account>`: `{"type":"value","value"}` lines.
  * - `POST /v1/providers/signIn`, `POST /v1/terminal/open`, `POST /v1/devices/openScreen`: a `{"type":"session","id"}` line, then `value` lines.
  *   `POST /v1/session/<id>/<method>` calls the session. A closed request cancels the sign-in or detaches the terminal.
  *
@@ -92,10 +92,10 @@ export const METHODS = {
   agentTheme: { background: "s", watch: STREAMED },
   keybindings: { list: "", set: "oo?", remove: "o" },
   organise: { setDone: "sb", setAutoDone: "sb", snooze: "ss?", setGroup: "ss?", setTag: "ssb", settings: "", changeSettings: "o" },
-  skills: { disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
+  skills: { list: "ss?", disabled: "", setEnabled: "sb", ofFolder: "s", setOfFolder: "o" },
   slashCommands: { list: "ss?" },
-  models: { list: "s", listClis: "", publicName: "ss", preferences: "", setFavorite: "ssb", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
-  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setApiKey: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
+  models: { list: "s", listClis: "", publicName: "ss", preferences: "", setFavorite: "ssb", lists: "", setLists: "so", copyLists: "a", setDefault: "o?", setFallback: "o?", forNewChat: "s?" },
+  providers: { list: "", watch: STREAMED, refresh: "s?", save: "o", remove: "s", searchRegistry: "s", startUpdate: "s", updateState: "s", signIn: STREAMED, signOut: "s", setUsageAccess: "ss", setApiKey: "ss", setColor: "ss?", modeLimits: "ss", modelServers: "s", setModelServer: "o", disableModelServer: "ss", acceptSignInAddress: "ss", startInstall: "s", cancelInstall: "ss", watchInstall: STREAMED, unfinishedSignIns: "s", removeSignIn: "ss", canRemoveInstall: "s", removeInstall: "s", setOrder: "a" },
   usage: { limits: "", context: "s", accounts: "", redeemReset: "ss?", prices: "", setPrice: "o", setName: "o" },
   usageSources: { list: "", refresh: "", save: "o", setEnabled: "sb", remove: "s", redeemReset: "sss" },
   terminal: { open: STREAMED },
@@ -349,6 +349,7 @@ function subscription(chat: LocalChat, streams: Map<OpenChat, string>, kind: str
   if (name === "handoff" && chatId) return (emit) => chat.handoff.watch(chatId, value(emit), failure(emit));
   if (name === "movedChat" && chatId) return (emit) => chat.movedChat.watch(chatId, value(emit), failure(emit));
   if (name === "issues" && chatId) return (emit) => chat.issues.watchLinks(chatId, value(emit), failure(emit));
+  if (name === "install" && chatId) return (emit) => chat.providers.watchInstall(chatId, value(emit), failure(emit));
   if (name === "guestLinks" && chatId) return (emit) => chat.guestLinks.watch(chatId, value(emit), failure(emit));
   if (name === "suggestions" && chatId) {
     return (emit) => chat.suggestions.watch(chatId, value(emit), failure(emit));

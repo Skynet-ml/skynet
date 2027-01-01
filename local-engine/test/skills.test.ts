@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { startTurnsChat } from "../fake/turns-chat.ts";
+import type { Context } from "../src/context.ts";
+import { createSkills } from "../src/skills.ts";
+import { WS_METHODS } from "../src/t3.ts";
 import type { SkillsApi } from "../src/types.ts";
 
 let run: Awaited<ReturnType<typeof startTurnsChat>>;
@@ -46,4 +49,32 @@ test("one folder switches a skill itself, and follows the general switch again",
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test("the list has the skills that the user can call, without those that are off", async () => {
+  const skill = (name: string, more: object = {}) => ({ name, path: `/s/${name}`, enabled: true, ...more });
+  const scans: unknown[] = [];
+  // T3 stores "is off": the folder has Off on again, and deploy off.
+  const settings = { disabledSkills: ["off"], projectSettingsOverrides: { p1: { disabledSkills: { OFF: false, deploy: true } } } };
+  const skills = createSkills({
+    connection: {
+      call: async (method: string, input: { cwd?: string }) => {
+        const provider = { instanceId: "codex", skills: [skill("review", { displayName: "Review it", description: "Long", shortDescription: "Short", scope: "user" }), skill("review"), skill("Off"), skill("broken", { enabled: false }), skill("agent", { userInvocable: false })] };
+        if (method === WS_METHODS.serverGetConfig) return { providers: [provider], settings };
+        if (method === WS_METHODS.serverGetSettings) return settings;
+        scans.push(input);
+        return { providers: [{ ...provider, workspaceSnapshots: input.cwd === "/repo" ? [{ cwd: "/repo", skills: [skill("off", { description: "Of the folder" }), skill("deploy")] }] : [] }] };
+      },
+    },
+    shell: { ready: async () => {}, projectIdForFolder: (path: string) => (path === "/repo" ? "p1" : undefined) },
+  } as unknown as Context);
+  assert.deepEqual(await skills.list("codex"), [{ name: "review", label: "Review it", description: "Short", scope: "user" }]);
+  assert.deepEqual(scans, []);
+  assert.deepEqual(await skills.list("codex", "/repo"), [{ name: "off", label: "off", description: "Of the folder", scope: null }]);
+  assert.deepEqual(scans, [{ instanceId: "codex", cwd: "/repo", workspaceSnapshotsOnDemand: true }]);
+  await assert.rejects(skills.list("nobody"), { code: "not_found" });
+});
+
+test("a real server answers with and without a folder", async () => {
+  for (const folder of [undefined, process.cwd()]) assert.ok(Array.isArray(await run.chat.skills.list("turns_a", folder)));
 });
