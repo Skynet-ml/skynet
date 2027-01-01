@@ -58,8 +58,11 @@ export function ReadAloudSettings({
             value={settings.source || SYSTEM}
             options={[
               { value: SYSTEM, label: msg("read_aloud.source.system"), icon: Cpu },
-              ...(mayEngine ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }] : []),
-              ...(mayCompany ? COMPANIES : []).map((company) => ({
+              // The saved source stays in the list without its permission, or the select would be empty.
+              ...(mayEngine || settings.source === "engine"
+                ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }]
+                : []),
+              ...COMPANIES.filter((company) => mayCompany || company === settings.source).map((company) => ({
                 value: company,
                 label: COMPANY_NAMES[company],
                 icon: Cloud,

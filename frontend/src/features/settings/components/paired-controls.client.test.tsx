@@ -436,3 +436,29 @@ void test("dictation with the engine shows without the permission for the keys o
   }
   setDevicePrefs({ dictationSource: "" });
 });
+
+void test("a saved source stays in its select without its permission", async () => {
+  const { ReadAloudSettings } = await import("@/features/read-aloud/components/ReadAloudSettings");
+  const { READ_ALOUD_DEFAULTS } = await import("@/features/read-aloud/reader");
+  const readAloud = (source: "engine" | "xai") => (
+    <ReadAloudSettings
+      settings={{ ...READ_ALOUD_DEFAULTS, enabled: true, source }}
+      voices={[]}
+      sampling={false}
+      onChange={() => {}}
+      onSample={() => {}}
+    />
+  );
+  setDevicePrefs({ dictationSource: "openai" });
+  for (const [more, view, name] of [
+    ["orchestration:operate", <DictationSourceSettings key="dictation" />, "OpenAI"],
+    ["", readAloud("engine"), msg("speech.source.engine")],
+    ["", readAloud("xai"), "xAI"],
+  ] as const) {
+    await shown(more, view, (host) => {
+      const names = [...host.querySelectorAll('[role="combobox"]')].map((each) => each.textContent);
+      assert.ok(names.includes(name), `${name}: ${names.join(" | ")}`);
+    });
+  }
+  setDevicePrefs({ dictationSource: "" });
+});

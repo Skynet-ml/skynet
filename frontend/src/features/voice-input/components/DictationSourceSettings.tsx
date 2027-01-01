@@ -197,8 +197,13 @@ export function DictationSourceSettings() {
         value={source || OWN}
         options={[
           { value: OWN, label: msg("speech.source.own"), icon: Cpu },
-          ...(mayEngine ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }] : []),
-          ...(mayKeys ? Object.entries(COMPANY_NAMES).map(([value, label]) => ({ value, label, icon: Cloud })) : []),
+          // The saved source stays in the list without its permission, or the select would be empty.
+          ...(mayEngine || source === "engine"
+            ? [{ value: "engine", label: msg("speech.source.engine"), icon: Cpu }]
+            : []),
+          ...Object.entries(COMPANY_NAMES)
+            .filter(([value]) => mayKeys || value === source)
+            .map(([value, label]) => ({ value, label, icon: Cloud })),
         ]}
         onChange={(next) =>
           setDevicePrefs({ dictationSource: next === OWN ? "" : (next as DictationSource) })
