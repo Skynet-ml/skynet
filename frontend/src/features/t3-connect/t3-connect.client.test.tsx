@@ -148,6 +148,7 @@ const NOT_SET_UP: ConnectState = {
   trusted: [],
   computers: null,
   joining: [],
+  emailSignIn: { status: "off" },
 };
 const SIGNED_OUT: ConnectState = {
   ...NOT_SET_UP,
@@ -211,7 +212,8 @@ void test("nothing shows while the engine is off", async () => {
 
 void test("without a service it says so, offers no sign-in and sends nothing", async () => {
   await show(NOT_SET_UP);
-  assert.ok(text().includes("This needs T3 Connect, which is not set up in this version of the app. Nothing is sent."));
+  assert.ok(text().includes("T3 Connect is off: it needs an online service, and this version of the app has none. Nothing is sent."));
+  assert.ok(text().includes("Guest links, webhooks from outside and sign-in to your other computers do not work."));
   assert.equal(button("Sign in"), undefined);
   assert.equal(toggle("Guest links").disabled, true);
   assert.deepEqual(calls.filter(({ method }) => method.startsWith("connect/")), []);
@@ -348,7 +350,7 @@ void test("a watch that fails offers another try", async () => {
   delete answers["connect/watch"];
   await press("Try again");
   await send("connect/watch", NOT_SET_UP);
-  assert.ok(text().includes("not set up"));
+  assert.ok(text().includes("T3 Connect is off: it needs an online service"));
 });
 
 const JOIN: JoinRequest = {

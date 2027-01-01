@@ -201,7 +201,7 @@ function Section() {
         <>
           {!state.configured && (
             <p role="status" className="mt-3 ps-7 text-sm text-pretty text-foreground">
-              {msg("t3_connect.not_set_up")}
+              {msg("t3_connect.not_set_up")} {msg("t3_connect.not_set_up.effect")}
             </p>
           )}
           {policy && <ManagedNote policy={policy} className="ps-7 pt-3" />}

@@ -35,12 +35,15 @@ function onAddress(url: string, address: string): string {
   return new URL(`${pathname}${search}${hash}`, address).toString();
 }
 
+/** A way to this computer: its network, Tailscale or the public address of T3 Connect. */
+type Address = { readonly url: string };
+
 function PairBody({
   addresses,
   links,
   onPaired,
 }: {
-  addresses: PhoneAccessState["addresses"];
+  addresses: readonly Address[];
   links: PhoneAccessState["links"];
   onPaired: () => void;
 }) {
@@ -138,7 +141,10 @@ function PairBody({
 }
 
 /** The button that shows a new one-time code for T3's phone app. */
-export function PairDialog({ addresses, links }: Pick<PhoneAccessState, "addresses" | "links">) {
+export function PairDialog({ addresses, links }: {
+  addresses: readonly Address[];
+  links: PhoneAccessState["links"];
+}) {
   const [open, setOpen] = React.useState(false);
   const paired = React.useCallback(() => {
     setOpen(false);

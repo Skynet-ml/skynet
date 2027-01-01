@@ -6,7 +6,7 @@ import { useBroadcastOn } from "@/features/broadcast-mode";
 import { useEngineOn } from "@/features/devices";
 import type { LinkedComputer, PhoneAccessState } from "@/features/local-engine/types";
 import { ManagedNote, useManagedPolicy } from "@/features/managed-policy";
-import { useConnect } from "@/features/t3-connect";
+import { publicAddressOf, useConnect } from "@/features/t3-connect";
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -61,6 +61,7 @@ function Links({ refused }: { refused: boolean }) {
   const { linked, looks, access, failed, retry, refresh, disconnect, remove } = useComputerLinks();
   const ssh = useSshComputers(refresh);
   const { state: account } = useConnect();
+  const connectRefused = useManagedPolicy("limits.connect") !== null;
   const [ask, setAsk] = React.useState<Ask | null>(null);
   // The dialog keeps its text while it closes.
   const [shown, setShown] = React.useState<Ask | null>(null);
@@ -121,7 +122,7 @@ function Links({ refused }: { refused: boolean }) {
       {msg("computer_links.chats.button")}
     </Button>
   );
-  const publicAddress = account?.link?.tunnel && !account.link.revoked ? account.link.address : null;
+  const publicAddress = publicAddressOf(account);
   const addresses = [...access.addresses, ...(publicAddress ? [{ url: publicAddress }] : [])];
   const reachable = addresses.length > 0 && !access.blocked;
   return (
@@ -153,8 +154,13 @@ function Links({ refused }: { refused: boolean }) {
           ))}
         </RowList>
       )}
-      {!refused && account?.computers && (
-        <AccountComputers computers={account.computers} linked={linked} />
+      {!refused && !connectRefused && account?.computers && (
+        <AccountComputers
+          computers={account.computers}
+          linked={linked}
+          emailSignIn={account.emailSignIn}
+          onConnected={refresh}
+        />
       )}
       <SshComputers
         ssh={ssh}
